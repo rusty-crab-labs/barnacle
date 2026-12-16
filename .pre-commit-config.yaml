@@ -9,8 +9,8 @@ repos:
       - id: typos
         stages: [pre-commit]
 
-  - repo: https://github.com/rolandjitsu/convcommit
-    rev: v0.1.2
+  - repo: https://github.com/rusty-crab-labs/convcommit
+    rev: v0.1.3
     hooks:
       - id: convcommit
         stages: [commit-msg]
