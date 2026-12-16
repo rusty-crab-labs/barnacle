@@ -38,8 +38,10 @@ jobs:
         id: cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Install cargo-llvm-cov and cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
 
       - name: Check formatting
         run: cargo fmt --all --check
@@ -48,9 +50,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run tests with 90 percent line coverage gate
-        run: |
-          set -o pipefail
-          cargo llvm-cov --workspace --locked --lcov --output-path lcov.info --fail-under-lines 90 2>&1 | tee cargo-test.log
+        env:
+          # The ci nextest profile writes JUnit XML with per-test timings.
+          NEXTEST_PROFILE: ci
+        run: cargo llvm-cov nextest --workspace --locked --lcov --output-path lcov.info --fail-under-lines 90
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
@@ -70,6 +73,6 @@ jobs:
         with:
           binary: ${{ github.workspace }}/target/release/barnacle
           flag: rust
-          tests: cargo-test.log
+          junit: target/nextest/ci/junit.xml
           coverage: lcov.info
           cache-hit: ${{ steps.cache.outputs.cache-hit }}
