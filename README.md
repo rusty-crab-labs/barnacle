@@ -66,6 +66,22 @@ For large parallel build matrices, each job can write a `summary-out` artifact
 and a single downstream summary job can run `barnacle comment --summary "summaries/**/*.json"`
 to avoid concurrent comment edits.
 
+## Reading the cache column
+
+The numbers are trustworthy when their semantics are known:
+
+- `hit` means an **exact primary-key match** as reported by the `cache-hit`
+  input. A fallback-key restore (stale but mostly warm) reports as `miss`, so a
+  miss streak after a lockfile or toolchain bump is expected, not broken
+  caching.
+- `restore` is the cache restore step's duration. `save` is the save/post
+  step's duration - visible only for jobs that completed before barnacle ran.
+  The job barnacle runs inside cannot observe its own save (it happens after
+  every analysis step), so its `save` is always absent.
+- Branch scoping: pull request branches read the base branch's caches but
+  write their own, so the first run after a merge rebuilds the base-scope
+  cache.
+
 ## CLI Usage
 
 Install the `barnacle` binary from crates.io (or with `cargo-binstall`):
