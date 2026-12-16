@@ -49,12 +49,18 @@ impl GitHubClient {
         run_id: u64,
         lookup: &JobLookup<'_>,
     ) -> Result<Option<JobTiming>> {
+        let payload = self.fetch_jobs_payload(repo, run_id)?;
+        analyze_jobs_json(&payload, lookup).context("failed to parse GitHub jobs payload")
+    }
+
+    /// Raw jobs payload for a workflow run, so callers can resolve several
+    /// jobs from one request.
+    pub fn fetch_jobs_payload(&self, repo: &str, run_id: u64) -> Result<String> {
         let url = format!(
             "{}/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100",
             self.api_url
         );
-        let payload = self.get_text(&url)?;
-        analyze_jobs_json(&payload, lookup).context("failed to parse GitHub jobs payload")
+        self.get_text(&url)
     }
 
     /// Upserts the sticky PR comment, merging any job summaries already stored

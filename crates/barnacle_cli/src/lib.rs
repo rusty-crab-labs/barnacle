@@ -11,8 +11,9 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use barnacle_core::coverage;
 use barnacle_core::detect::{parse_coverage, parse_tests};
-use barnacle_core::github_jobs::JobLookup;
+use barnacle_core::github_jobs::{JobLookup, analyze_jobs_json};
 use barnacle_core::junit;
+use barnacle_core::model::CacheStatus;
 use barnacle_core::model::{JobSummary, TestSummary};
 use clap::{Args, Parser, Subcommand};
 
@@ -38,6 +39,10 @@ enum Command {
     Render(RenderArgs),
     /// Post or update the sticky PR summary comment from JSON job summaries.
     Comment(CommentArgs),
+    /// Replace lower-bound job timings in summary files with exact ones, for
+    /// every job that has completed. Run in a downstream job, after `analyze`
+    /// and before `render`/`comment`.
+    Refresh(RefreshArgs),
     /// Analyze the current job, write step summary, and update the PR comment.
     Run(RunArgs),
 }
@@ -129,6 +134,30 @@ struct RenderArgs {
 }
 
 #[derive(Debug, Args)]
+struct RefreshArgs {
+    /// One or more `JobSummary` JSON paths or globs; files are rewritten in
+    /// place.
+    #[arg(long, required = true)]
+    summary: Vec<String>,
+
+    /// Repository in `owner/repo` form.
+    #[arg(long, env = "GITHUB_REPOSITORY")]
+    repo: String,
+
+    /// Workflow run to read job timings from.
+    #[arg(long, env = "GITHUB_RUN_ID")]
+    run_id: u64,
+
+    /// GitHub token with permission to read the run's jobs.
+    #[arg(long, env = "GITHUB_TOKEN", hide_env_values = true)]
+    github_token: String,
+
+    /// GitHub REST API base URL.
+    #[arg(long, env = "GITHUB_API_URL", default_value = "https://api.github.com")]
+    api_url: String,
+}
+
+#[derive(Debug, Args)]
 struct CommentArgs {
     /// One or more `JobSummary` JSON paths or globs.
     #[arg(long, required = true)]
@@ -203,6 +232,7 @@ where
         Command::Analyze(args) => cmd_analyze(&args).map(|_| ()),
         Command::Render(args) => cmd_render(&args),
         Command::Comment(args) => cmd_comment(&args),
+        Command::Refresh(args) => cmd_refresh(&args),
         Command::Run(args) => cmd_run(&args),
     }
 }
@@ -297,6 +327,75 @@ fn cmd_analyze(args: &AnalyzeArgs) -> Result<JobSummary> {
     let json = serde_json::to_string_pretty(&summary)?;
     write_output(args.out.as_deref(), &format!("{json}\n"))?;
     Ok(summary)
+}
+
+fn cmd_refresh(args: &RefreshArgs) -> Result<()> {
+    let paths = expand_patterns(&args.summary, false)?;
+    if paths.is_empty() {
+        bail!("no summary files matched");
+    }
+    let client = GitHubClient::new(&args.api_url, &args.github_token);
+    let payload = client.fetch_jobs_payload(&args.repo, args.run_id)?;
+    let refreshed = refresh_files(&paths, &payload)?;
+    eprintln!(
+        "barnacle: refreshed {refreshed} of {} summary file(s)",
+        paths.len()
+    );
+    Ok(())
+}
+
+/// Rewrite each summary file whose job timing the payload can improve.
+/// Returns how many files changed.
+fn refresh_files(paths: &[PathBuf], payload: &str) -> Result<usize> {
+    let mut refreshed = 0;
+    for path in paths {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("failed to read summary {}", path.display()))?;
+        let mut summaries = [serde_json::from_str::<JobSummary>(&raw)
+            .with_context(|| format!("invalid JobSummary JSON in {}", path.display()))?];
+        refresh_timings(payload, &mut summaries);
+        let [summary] = summaries;
+        let json = serde_json::to_string_pretty(&summary)?;
+        if json.trim_end() != raw.trim_end() {
+            fs::write(path, format!("{json}\n"))
+                .with_context(|| format!("failed to write summary {}", path.display()))?;
+            refreshed += 1;
+        }
+    }
+    Ok(refreshed)
+}
+
+/// Replace analyze-time job timings with ones computed from a fresh jobs
+/// payload, for every summary whose captured timing was incomplete. Only a
+/// completed job's timing is taken: it is exact where the in-job snapshot was
+/// a lower bound, and it includes post-step (cache save) time.
+fn refresh_timings(payload: &str, summaries: &mut [JobSummary]) {
+    for summary in summaries {
+        if summary.job.as_ref().is_some_and(|t| t.complete) {
+            continue;
+        }
+        // Preserve an explicitly wired cache hit/miss; inference would
+        // otherwise downgrade it to the heuristics.
+        let cache_hit = match summary.job.as_ref().map(|t| t.cache_status) {
+            Some(CacheStatus::Hit) => Some(true),
+            Some(CacheStatus::Miss) => Some(false),
+            _ => None,
+        };
+        let lookup = JobLookup {
+            runner_name: None,
+            job_name: Some(&summary.job_name),
+            cache_hit,
+            now: None,
+        };
+        match analyze_jobs_json(payload, &lookup) {
+            Ok(Some(timing)) if timing.complete => summary.job = Some(timing),
+            Ok(_) => {}
+            Err(err) => warn(&format!(
+                "skipping timing refresh for {:?}: {err:#}",
+                summary.job_name
+            )),
+        }
+    }
 }
 
 fn cmd_render(args: &RenderArgs) -> Result<()> {
@@ -539,5 +638,148 @@ fn warn(msg: &str) {
         eprintln!("::warning::barnacle: {msg}");
     } else {
         eprintln!("barnacle: warning: {msg}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use barnacle_core::model::{CacheStatus, JobSummary, JobTiming};
+
+    use crate::{refresh_files, refresh_timings};
+
+    #[test]
+    fn refresh_replaces_incomplete_timings_only() {
+        let payload = r#"{"jobs":[
+          {
+            "name": "Test and coverage",
+            "status": "completed",
+            "created_at": "2026-12-16T00:00:00Z",
+            "started_at": "2026-12-16T00:00:02Z",
+            "completed_at": "2026-12-16T00:00:52Z",
+            "steps": [
+              {"name": "Restore cache", "conclusion": "success",
+               "started_at": "2026-12-16T00:00:02Z", "completed_at": "2026-12-16T00:00:06Z"},
+              {"name": "Run tests", "conclusion": "success",
+               "started_at": "2026-12-16T00:00:06Z", "completed_at": "2026-12-16T00:00:31Z"},
+              {"name": "Post Restore cache", "conclusion": "success",
+               "started_at": "2026-12-16T00:00:48Z", "completed_at": "2026-12-16T00:00:52Z"}
+            ]
+          },
+          {"name": "Still running", "status": "in_progress",
+           "started_at": "2026-12-16T00:00:02Z", "completed_at": null, "steps": []}
+        ]}"#;
+
+        // Captured in-job: truncated, with an explicitly wired miss.
+        let mut truncated = JobSummary::new("Test and coverage", "rust");
+        truncated.job = Some(JobTiming {
+            name: "Test and coverage".to_owned(),
+            complete: false,
+            duration_ms: 42_700,
+            cache_status: CacheStatus::Miss,
+            cache_restore_ms: 4_000,
+            ..Default::default()
+        });
+        let mut running = JobSummary::new("Still running", "go");
+        running.job = Some(JobTiming {
+            name: "Still running".to_owned(),
+            complete: false,
+            duration_ms: 1_000,
+            ..Default::default()
+        });
+        let mut done = JobSummary::new("Already exact", "py");
+        done.job = Some(JobTiming {
+            name: "Already exact".to_owned(),
+            complete: true,
+            duration_ms: 9_000,
+            ..Default::default()
+        });
+
+        let mut summaries = vec![truncated, running, done.clone()];
+        refresh_timings(payload, &mut summaries);
+
+        let refreshed = summaries[0].job.as_ref().unwrap();
+        assert!(refreshed.complete);
+        assert_eq!(
+            refreshed.duration_ms, 50_000,
+            "exact span, not the snapshot"
+        );
+        assert_eq!(refreshed.cache_restore_ms, 4_000);
+        assert_eq!(refreshed.cache_save_ms, 4_000, "post step now visible");
+        assert_eq!(
+            refreshed.cache_status,
+            CacheStatus::Miss,
+            "wired hit/miss survives the refresh"
+        );
+
+        let still = summaries[1].job.as_ref().unwrap();
+        assert!(!still.complete, "in-progress jobs keep the snapshot");
+        assert_eq!(still.duration_ms, 1_000);
+
+        assert_eq!(summaries[2], done, "complete timings are left alone");
+    }
+
+    #[test]
+    fn refresh_warns_and_keeps_summaries_on_a_bad_payload() {
+        let mut summary = JobSummary::new("Test and coverage", "rust");
+        summary.job = Some(JobTiming {
+            name: "Test and coverage".to_owned(),
+            complete: false,
+            duration_ms: 42_700,
+            ..Default::default()
+        });
+        let before = summary.clone();
+        let mut summaries = [summary];
+        refresh_timings("not json", &mut summaries);
+        assert_eq!(summaries[0], before, "a bad payload changes nothing");
+    }
+
+    #[test]
+    fn refresh_files_rewrites_only_improved_summaries() {
+        let dir = std::env::temp_dir().join(format!(
+            "barnacle-refresh-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let payload = r#"{"jobs":[{
+            "name": "Test and coverage", "status": "completed",
+            "started_at": "2026-12-16T00:00:02Z",
+            "completed_at": "2026-12-16T00:00:52Z", "steps": []
+        }]}"#;
+
+        let mut truncated = JobSummary::new("Test and coverage", "rust");
+        truncated.job = Some(JobTiming {
+            name: "Test and coverage".to_owned(),
+            complete: false,
+            duration_ms: 42_700,
+            ..Default::default()
+        });
+        let mut exact = JobSummary::new("Already exact", "py");
+        exact.job = Some(JobTiming {
+            name: "Already exact".to_owned(),
+            complete: true,
+            duration_ms: 9_000,
+            ..Default::default()
+        });
+
+        let a = dir.join("a-summary.json");
+        let b = dir.join("b-summary.json");
+        std::fs::write(&a, serde_json::to_string_pretty(&truncated).unwrap()).unwrap();
+        std::fs::write(&b, serde_json::to_string_pretty(&exact).unwrap()).unwrap();
+
+        let refreshed = refresh_files(&[a.clone(), b.clone()], payload).unwrap();
+        assert_eq!(refreshed, 1, "only the truncated file is rewritten");
+
+        let updated: JobSummary =
+            serde_json::from_str(&std::fs::read_to_string(&a).unwrap()).unwrap();
+        let timing = updated.job.unwrap();
+        assert!(timing.complete);
+        assert_eq!(timing.duration_ms, 50_000);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

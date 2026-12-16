@@ -224,6 +224,11 @@ pub struct JobTiming {
     pub slowest_steps: Vec<StepTiming>,
     #[serde(default)]
     pub cache_status: CacheStatus,
+    /// Whether the job had finished when the timing was captured. False
+    /// means `duration_ms` (and any save-step time) is a lower bound: a job
+    /// analyzing itself cannot observe its own completion.
+    #[serde(default)]
+    pub complete: bool,
     /// Time spent restoring caches (cache-named steps other than save and
     /// post steps). The old `cache_ms` field deserializes into this one.
     #[serde(default, alias = "cache_ms")]
@@ -440,6 +445,7 @@ mod tests {
                 conclusion: None,
             }],
             cache_status: CacheStatus::Hit,
+            complete: true,
             cache_restore_ms: 0,
             cache_save_ms: 0,
         });

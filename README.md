@@ -63,7 +63,11 @@ results into a single `<!-- barnacle:summary -->` sticky PR comment keyed by
 `(job_name, flag)`, resetting automatically when a new commit is pushed.
 
 For large parallel build matrices, each job can write a `summary-out` artifact
-and a single downstream summary job can run `barnacle comment --summary "summaries/**/*.json"`
+and a single downstream summary job can run `barnacle refresh` followed by
+`barnacle comment --summary "summaries/**/*.json"`. `refresh` rewrites the
+summary files from the run's jobs (`--run-id` defaults to `$GITHUB_RUN_ID`):
+every job that has completed gets its exact duration and save-step time,
+replacing the lower-bound snapshot an in-job analyze records
 to avoid concurrent comment edits.
 
 ## Reading the cache column
@@ -75,9 +79,10 @@ The numbers are trustworthy when their semantics are known:
   miss streak after a lockfile or toolchain bump is expected, not broken
   caching.
 - `restore` is the cache restore step's duration. `save` is the save/post
-  step's duration - visible only for jobs that completed before barnacle ran.
-  The job barnacle runs inside cannot observe its own save (it happens after
-  every analysis step), so its `save` is always absent.
+  step's duration - visible only for jobs that had completed when barnacle
+  looked. The job barnacle runs inside cannot observe its own save (it happens
+  after every analysis step), so its `save` is absent there; running `refresh`
+  in a downstream job fills it in.
 - Branch scoping: pull request branches read the base branch's caches but
   write their own, so the first run after a merge rebuilds the base-scope
   cache.
@@ -100,6 +105,9 @@ barnacle analyze \
   --junit target/nextest/ci/junit.xml \
   --coverage coverage/lcov.info \
   --out rust-summary.json
+
+# In a downstream job: replace lower-bound timings with exact ones
+barnacle refresh --summary "*-summary.json" --repo owner/repo --run-id 123456
 
 # Render Markdown locally from one or more JobSummary files
 barnacle render --summary "*-summary.json"

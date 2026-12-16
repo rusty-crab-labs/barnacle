@@ -190,6 +190,94 @@ struct MockState {
 }
 
 #[test]
+fn refresh_subcommand_fails_on_unmatched_globs() {
+    let result = run_from_args([
+        "barnacle",
+        "refresh",
+        "--summary",
+        "/nonexistent/barnacle-*.json",
+        "--repo",
+        "o/r",
+        "--run-id",
+        "1",
+        "--github-token",
+        "t",
+    ]);
+    assert!(result.is_err());
+}
+
+#[test]
+fn refresh_subcommand_rewrites_summaries_over_http() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let (method, path, _) = read_http_request(&mut stream);
+        assert_eq!(method, "GET");
+        assert!(path.contains("/actions/runs/555/jobs"), "path: {path}");
+        let body = r#"{"jobs":[{
+            "name": "Rust tests",
+            "status": "completed",
+            "started_at": "2026-12-15T00:00:02Z",
+            "completed_at": "2026-12-15T00:00:52Z",
+            "steps": [{
+                "name": "Post Restore cache",
+                "conclusion": "success",
+                "started_at": "2026-12-15T00:00:48Z",
+                "completed_at": "2026-12-15T00:00:52Z"
+            }]
+        }]}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+
+    let dir = temp_dir("refresh");
+    let mut summary = JobSummary::new("Rust tests", "rust");
+    summary.job = Some(barnacle_core::model::JobTiming {
+        name: "Rust tests".to_owned(),
+        complete: false,
+        duration_ms: 10_000,
+        cache_status: barnacle_core::model::CacheStatus::Miss,
+        ..Default::default()
+    });
+    let path = dir.join("rust-summary.json");
+    fs::write(&path, serde_json::to_string_pretty(&summary).unwrap()).unwrap();
+
+    run_from_args([
+        "barnacle",
+        "refresh",
+        "--summary",
+        path.to_str().unwrap(),
+        "--repo",
+        "o/r",
+        "--run-id",
+        "555",
+        "--github-token",
+        "t",
+        "--api-url",
+        &format!("http://{addr}"),
+    ])
+    .unwrap();
+    server.join().unwrap();
+
+    let updated: JobSummary = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let timing = updated.job.unwrap();
+    assert!(timing.complete, "refreshed timing is exact");
+    assert_eq!(timing.duration_ms, 50_000);
+    assert_eq!(timing.cache_save_ms, 4_000, "post step time now counted");
+    assert_eq!(
+        timing.cache_status,
+        barnacle_core::model::CacheStatus::Miss,
+        "wired status survives"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();

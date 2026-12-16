@@ -636,6 +636,7 @@ mod tests {
         });
         job.job = Some(JobTiming {
             name: format!("test-{flag}"),
+            complete: true,
             duration_ms: 65_000,
             queue_ms: 2_000,
             slowest_steps: vec![StepTiming {

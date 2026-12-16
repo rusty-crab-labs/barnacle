@@ -171,6 +171,7 @@ fn build_timing(job: &ApiJob, cache_hit: Option<bool>, now: Timestamp) -> Result
 
     Ok(JobTiming {
         name: job.name.clone(),
+        complete: completed.is_some(),
         duration_ms,
         queue_ms,
         slowest_steps: step_timings,
@@ -283,6 +284,7 @@ mod tests {
         assert_eq!(timing.name, "Run clippy and tests (ubuntu-latest)");
         assert_eq!(timing.queue_ms, 4_000);
         assert_eq!(timing.duration_ms, 70_000);
+        assert!(!timing.complete, "in-progress job timing is a lower bound");
         assert_eq!(timing.cache_restore_ms, 3_000);
         assert_eq!(timing.cache_save_ms, 0);
         assert_eq!(timing.cache_status, CacheStatus::Hit);
@@ -346,6 +348,7 @@ mod tests {
         .unwrap();
         assert_eq!(timing.queue_ms, 0);
         assert_eq!(timing.duration_ms, 20_000);
+        assert!(timing.complete);
         assert_eq!(timing.cache_status, CacheStatus::Miss);
         assert_eq!(timing.cache_restore_ms, 1_000);
         assert_eq!(timing.cache_save_ms, 5_000);
