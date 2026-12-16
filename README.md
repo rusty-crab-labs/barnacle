@@ -11,6 +11,17 @@ Rust CLI (`barnacle`) and GitHub Action that summarizes CI test runs, code
 coverage, workflow job timings, and cache hits into a single multi-job sticky
 comment on pull requests.
 
+## What it looks like
+
+The sticky pull request comment, one row per job, with slowest tests and job
+steps behind the fold:
+
+![The sticky PR comment with tests, coverage, duration, and cache columns](docs/assets/barnacle-comment.png)
+
+The same summary on the workflow run page when `step-summary` is on:
+
+![A workflow run page showing the barnacle summary table](docs/assets/barnacle-ci-summary.png)
+
 ## Supported Formats
 
 - **Tests:** JUnit XML (`cargo nextest`, `pytest`, `vitest`, `jest-junit`,
