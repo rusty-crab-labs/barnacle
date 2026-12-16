@@ -224,9 +224,15 @@ pub struct JobTiming {
     pub slowest_steps: Vec<StepTiming>,
     #[serde(default)]
     pub cache_status: CacheStatus,
-    /// Time spent in steps whose name mentions a cache (restore and save).
+    /// Time spent restoring caches (cache-named steps other than save and
+    /// post steps). The old `cache_ms` field deserializes into this one.
+    #[serde(default, alias = "cache_ms")]
+    pub cache_restore_ms: u64,
+    /// Time spent saving caches (save/populate and post cache steps). Zero
+    /// when the job was still running at analysis time: a job cannot observe
+    /// its own save, which runs after every analysis step.
     #[serde(default)]
-    pub cache_ms: u64,
+    pub cache_save_ms: u64,
 }
 
 /// Everything one CI job reports. This is the unit that is serialized to
@@ -434,7 +440,8 @@ mod tests {
                 conclusion: None,
             }],
             cache_status: CacheStatus::Hit,
-            cache_ms: 0,
+            cache_restore_ms: 0,
+            cache_save_ms: 0,
         });
         let compacted = job.compact();
         assert!(compacted.tests.as_ref().unwrap().failures.is_empty());

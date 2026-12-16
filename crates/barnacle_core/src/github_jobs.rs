@@ -109,7 +109,8 @@ fn build_timing(job: &ApiJob, cache_hit: Option<bool>, now: Timestamp) -> Result
     };
 
     let mut step_timings = Vec::new();
-    let mut cache_ms = 0u64;
+    let mut cache_restore_ms = 0u64;
+    let mut cache_save_ms = 0u64;
     let mut saw_restore_success = false;
     let mut saw_save_success = false;
     let mut saw_save_skipped = false;
@@ -121,16 +122,22 @@ fn build_timing(job: &ApiJob, cache_hit: Option<bool>, now: Timestamp) -> Result
         };
         let lower = step.name.to_ascii_lowercase();
         if lower.contains("cache") {
-            cache_ms += step_ms;
             let conclusion = step.conclusion.as_deref();
             if is_save_cache_step(&lower) {
+                cache_save_ms += step_ms;
                 if conclusion == Some("success") {
                     saw_save_success = true;
                 } else if conclusion == Some("skipped") {
                     saw_save_skipped = true;
                 }
-            } else if !lower.starts_with("post ") && conclusion == Some("success") {
-                saw_restore_success = true;
+            } else if lower.starts_with("post ") {
+                // actions/cache and rust-cache save in their post step.
+                cache_save_ms += step_ms;
+            } else {
+                cache_restore_ms += step_ms;
+                if conclusion == Some("success") {
+                    saw_restore_success = true;
+                }
             }
         }
 
@@ -168,7 +175,8 @@ fn build_timing(job: &ApiJob, cache_hit: Option<bool>, now: Timestamp) -> Result
         queue_ms,
         slowest_steps: step_timings,
         cache_status,
-        cache_ms,
+        cache_restore_ms,
+        cache_save_ms,
     })
 }
 
@@ -275,7 +283,8 @@ mod tests {
         assert_eq!(timing.name, "Run clippy and tests (ubuntu-latest)");
         assert_eq!(timing.queue_ms, 4_000);
         assert_eq!(timing.duration_ms, 70_000);
-        assert_eq!(timing.cache_ms, 3_000);
+        assert_eq!(timing.cache_restore_ms, 3_000);
+        assert_eq!(timing.cache_save_ms, 0);
         assert_eq!(timing.cache_status, CacheStatus::Hit);
         assert_eq!(timing.slowest_steps.len(), 3);
         assert_eq!(timing.slowest_steps[0].name, "Run clippy");
@@ -338,7 +347,8 @@ mod tests {
         assert_eq!(timing.queue_ms, 0);
         assert_eq!(timing.duration_ms, 20_000);
         assert_eq!(timing.cache_status, CacheStatus::Miss);
-        assert_eq!(timing.cache_ms, 6_000);
+        assert_eq!(timing.cache_restore_ms, 1_000);
+        assert_eq!(timing.cache_save_ms, 5_000);
 
         let none = analyze_jobs_json(
             payload,

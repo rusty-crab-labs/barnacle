@@ -190,7 +190,7 @@ impl SummaryView {
             };
 
             let cache = match &job.job {
-                Some(j) => format_cache(j.cache_status, j.cache_ms),
+                Some(j) => format_cache(j.cache_status, j.cache_restore_ms, j.cache_save_ms),
                 None => "-".to_owned(),
             };
 
@@ -563,17 +563,24 @@ fn format_coverage(covered: u64, total: u64) -> String {
     }
 }
 
-fn format_cache(status: CacheStatus, cache_ms: u64) -> String {
+fn format_cache(status: CacheStatus, restore_ms: u64, save_ms: u64) -> String {
     let label = match status {
         CacheStatus::Hit => "hit",
         CacheStatus::Miss => "miss",
-        CacheStatus::Unknown if cache_ms > 0 => "ran",
+        CacheStatus::Unknown if restore_ms + save_ms > 0 => "ran",
         CacheStatus::Unknown => return "-".to_owned(),
     };
-    if cache_ms > 0 {
-        format!("{label} ({})", format_duration(cache_ms))
-    } else {
+    let mut parts = Vec::new();
+    if restore_ms > 0 {
+        parts.push(format!("restore {}", format_duration(restore_ms)));
+    }
+    if save_ms > 0 {
+        parts.push(format!("save {}", format_duration(save_ms)));
+    }
+    if parts.is_empty() {
         label.to_owned()
+    } else {
+        format!("{label} ({})", parts.join(", "))
     }
 }
 
@@ -637,7 +644,8 @@ mod tests {
                 conclusion: Some("success".to_owned()),
             }],
             cache_status: CacheStatus::Hit,
-            cache_ms: 2_500,
+            cache_restore_ms: 2_500,
+            cache_save_ms: 0,
         });
         job
     }
@@ -707,5 +715,23 @@ mod tests {
         // Compaction strips failure details while keeping counts intact.
         assert!(extracted[0].tests.as_ref().unwrap().failures.is_empty());
         assert_eq!(extracted[0].tests.as_ref().unwrap().failed, 1);
+    }
+
+    #[test]
+    fn cache_cell_labels_restore_and_save() {
+        assert_eq!(
+            format_cache(CacheStatus::Hit, 3_100, 0),
+            "hit (restore 3.1s)"
+        );
+        assert_eq!(
+            format_cache(CacheStatus::Miss, 4_000, 4_200),
+            "miss (restore 4.0s, save 4.2s)"
+        );
+        assert_eq!(
+            format_cache(CacheStatus::Unknown, 0, 2_000),
+            "ran (save 2.0s)"
+        );
+        assert_eq!(format_cache(CacheStatus::Hit, 0, 0), "hit");
+        assert_eq!(format_cache(CacheStatus::Unknown, 0, 0), "-");
     }
 }
