@@ -6,7 +6,7 @@ Integration guides and reference documentation for Barnacle.
 
 ### 1. Direct per-job updates (zero setup)
 
-Add `uses: rusty-crab-labs/barnacle@v1` at the end of each job (`if: always()`)
+Add `uses: rusty-crab-labs/barnacle@v0.1.1` at the end of each job (`if: always()`)
 with a distinct `flag` (`rust`, `ui`, `python`, `go`). Each job reads the
 existing `<!-- barnacle:summary -->` comment, merges its `JobSummary` into the
 embedded state for the active commit SHA, and updates the table in place.

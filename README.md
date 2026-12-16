@@ -25,7 +25,7 @@ comment on pull requests.
 
 ## Quickstart (GitHub Action)
 
-Grant `pull-requests: write` to the workflow or job and add `rusty-crab-labs/barnacle@v1`
+Grant `pull-requests: write` to the workflow or job and add `rusty-crab-labs/barnacle@v0.1.1`
 at the end of each test job with `if: always()`:
 
 ```yaml
@@ -50,7 +50,7 @@ jobs:
 
       - name: Audit Rust CI
         if: always()
-        uses: rusty-crab-labs/barnacle@v1
+        uses: rusty-crab-labs/barnacle@v0.1.1
         with:
           flag: rust
           junit: target/nextest/ci/junit.xml
