@@ -127,10 +127,17 @@ runs:
 
         archive="barnacle-${target}.${ext}"
         if [ "${version}" = "latest" ]; then
-          base_url="https://github.com/${repo}/releases/latest/download"
-        else
-          base_url="https://github.com/${repo}/releases/download/${version}"
+          # The latest alias races the asset uploads that follow a release:
+          # for a minute after publishing it points at a release without
+          # binaries. Resolve to the newest release that carries the archive.
+          version="$(gh api "repos/${repo}/releases?per_page=10" \
+            --jq "[.[] | select(.assets[].name == \"${archive}\")][0].tag_name" || true)"
+          if [ -z "${version}" ] || [ "${version}" = "null" ]; then
+            echo "::error::No release of ${repo} carries ${archive}."
+            exit 1
+          fi
         fi
+        base_url="https://github.com/${repo}/releases/download/${version}"
 
         install_dir="${RUNNER_TEMP}/barnacle-${version}-${target}"
         if [ "${ext}" = "zip" ]; then
