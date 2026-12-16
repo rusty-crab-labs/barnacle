@@ -59,6 +59,9 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Build release CLI for dogfooding
+        # The audit step runs on failure too (that is barnacle's point), so
+        # the binary it needs must build even after a failing test step.
+        if: always()
         run: cargo build --release --locked -p barnacle_cli
 
       - name: Audit CI run with barnacle
