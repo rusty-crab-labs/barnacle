@@ -81,6 +81,16 @@ every job that has completed gets its exact duration and save-step time,
 replacing the lower-bound snapshot an in-job analyze records
 to avoid concurrent comment edits.
 
+## Reading the coverage column
+
+Barnacle counts the unique `DA` line records in an LCOV file, which is how
+the LCOV format defines line coverage and how codecov reads the same file.
+`cargo llvm-cov report` prints higher totals for the same code: its summaries
+(and the `LF`/`LH` totals it exports) also count each generic and macro
+instantiation of a line, beyond the `DA` records it writes. A difference of a
+percent or two between the PR comment and the llvm-cov summary comes from
+that counting difference, not from a parsing bug.
+
 ## Reading the cache column
 
 The numbers are trustworthy when their semantics are known:
