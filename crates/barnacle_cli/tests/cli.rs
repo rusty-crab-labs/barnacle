@@ -13,6 +13,16 @@ fn barnacle_bin() -> &'static str {
     env!("CARGO_BIN_EXE_barnacle")
 }
 
+/// Spawn the binary with the Actions environment scrubbed, so test children
+/// never emit ::warning:: annotations into the host run or append to its
+/// step summary.
+fn barnacle_cmd() -> Command {
+    let mut cmd = Command::new(barnacle_bin());
+    cmd.env_remove("GITHUB_ACTIONS")
+        .env_remove("GITHUB_STEP_SUMMARY");
+    cmd
+}
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -407,7 +417,7 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
     .unwrap();
     let api_url = format!("http://{addr}");
 
-    let status1 = Command::new(barnacle_bin())
+    let status1 = barnacle_cmd()
         .args([
             "run",
             "--flag",
@@ -436,7 +446,7 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
         .unwrap();
     assert!(status1.success());
 
-    let status2 = Command::new(barnacle_bin())
+    let status2 = barnacle_cmd()
         .args([
             "run",
             "--flag",
@@ -504,7 +514,7 @@ fn comment_subcommand_handles_non_pr_and_403_fork_permissions() {
     .unwrap();
 
     // 1. Non-PR push (`refs/heads/main`): writes step summary and exits 0 with zero HTTP calls.
-    let status = Command::new(barnacle_bin())
+    let status = barnacle_cmd()
         .args([
             "comment",
             "--summary",
