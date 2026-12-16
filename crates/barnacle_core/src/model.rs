@@ -234,8 +234,8 @@ pub struct JobTiming {
     #[serde(default)]
     pub complete: bool,
     /// Time spent restoring caches (cache-named steps other than save and
-    /// post steps). The old `cache_ms` field deserializes into this one.
-    #[serde(default, alias = "cache_ms")]
+    /// post steps).
+    #[serde(default)]
     pub cache_restore_ms: u64,
     /// Time spent saving caches (save/populate and post cache steps). Zero
     /// when the job was still running at analysis time: a job cannot observe
