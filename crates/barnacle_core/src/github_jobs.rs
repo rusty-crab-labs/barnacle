@@ -14,8 +14,9 @@ pub struct JobLookup<'a> {
     pub runner_name: Option<&'a str>,
     /// Display name or `$GITHUB_JOB` id fallback.
     pub job_name: Option<&'a str>,
-    /// Optional explicit cache outcome (`steps.<id>.outputs.cache-hit`).
-    pub cache_hit: Option<bool>,
+    /// Explicit cache outcome, overriding the step-name heuristics. Derive it
+    /// with [`cache_status_from_inputs`].
+    pub cache_override: Option<CacheStatus>,
     /// Reference timestamp used when the job is still `in_progress`.
     pub now: Option<Timestamp>,
 }
@@ -59,7 +60,7 @@ pub fn analyze_jobs_json(payload: &str, lookup: &JobLookup<'_>) -> Result<Option
         return Ok(None);
     };
     let now = lookup.now.unwrap_or_else(Timestamp::now);
-    let timing = build_timing(job, lookup.cache_hit, now)?;
+    let timing = build_timing(job, lookup.cache_override, now)?;
     Ok(Some(timing))
 }
 
@@ -94,7 +95,36 @@ fn select_job<'a>(jobs: &'a [ApiJob], lookup: &JobLookup<'_>) -> Option<&'a ApiJ
         })
 }
 
-fn build_timing(job: &ApiJob, cache_hit: Option<bool>, now: Timestamp) -> Result<JobTiming> {
+/// Derive an explicit cache status from workflow inputs. The restore-key pair
+/// from `actions/cache` is the richest signal (it distinguishes a fallback
+/// restore from an exact hit); a bare `cache-hit` boolean is next; with
+/// neither, `None` leaves the decision to the step-name heuristics.
+pub fn cache_status_from_inputs(
+    cache_hit: Option<bool>,
+    primary_key: Option<&str>,
+    matched_key: Option<&str>,
+) -> Option<CacheStatus> {
+    if let Some(primary) = primary_key.filter(|s| !s.is_empty()) {
+        return Some(match matched_key.filter(|s| !s.is_empty()) {
+            Some(matched) if matched == primary => CacheStatus::Hit,
+            Some(_) => CacheStatus::Partial,
+            None => CacheStatus::Miss,
+        });
+    }
+    cache_hit.map(|hit| {
+        if hit {
+            CacheStatus::Hit
+        } else {
+            CacheStatus::Miss
+        }
+    })
+}
+
+fn build_timing(
+    job: &ApiJob,
+    cache_override: Option<CacheStatus>,
+    now: Timestamp,
+) -> Result<JobTiming> {
     let started = job.started_at.as_deref().map(parse_ts).transpose()?;
     let created = job.created_at.as_deref().map(parse_ts).transpose()?;
     let completed = job.completed_at.as_deref().map(parse_ts).transpose()?;
@@ -161,9 +191,8 @@ fn build_timing(job: &ApiJob, cache_hit: Option<bool>, now: Timestamp) -> Result
     });
     step_timings.truncate(SLOWEST_STEPS);
 
-    let cache_status = match cache_hit {
-        Some(true) => CacheStatus::Hit,
-        Some(false) => CacheStatus::Miss,
+    let cache_status = match cache_override {
+        Some(status) => status,
         None if saw_save_success => CacheStatus::Miss,
         None if saw_restore_success && saw_save_skipped => CacheStatus::Hit,
         None => CacheStatus::Unknown,
@@ -274,7 +303,7 @@ mod tests {
             &JobLookup {
                 runner_name: Some("GitHub Actions 7"),
                 job_name: Some("test-rust"),
-                cache_hit: None,
+                cache_override: None,
                 now: Some(now),
             },
         )
@@ -294,6 +323,39 @@ mod tests {
     }
 
     #[test]
+    fn cache_status_derivation_prefers_keys_over_the_boolean() {
+        use crate::github_jobs::cache_status_from_inputs as derive;
+
+        // Key pair from actions/cache: richest signal.
+        assert_eq!(
+            derive(None, Some("k-abc"), Some("k-abc")),
+            Some(CacheStatus::Hit)
+        );
+        assert_eq!(
+            derive(None, Some("k-abc"), Some("k-")),
+            Some(CacheStatus::Partial)
+        );
+        assert_eq!(derive(None, Some("k-abc"), None), Some(CacheStatus::Miss));
+        assert_eq!(
+            derive(None, Some("k-abc"), Some("")),
+            Some(CacheStatus::Miss)
+        );
+        // Keys win even when the boolean disagrees (actions/cache sets
+        // cache-hit=false on fallback restores).
+        assert_eq!(
+            derive(Some(false), Some("k-abc"), Some("k-")),
+            Some(CacheStatus::Partial)
+        );
+
+        // Boolean only: Swatinem/rust-cache.
+        assert_eq!(derive(Some(true), None, None), Some(CacheStatus::Hit));
+        assert_eq!(derive(Some(false), Some(""), None), Some(CacheStatus::Miss));
+
+        // Nothing wired: leave it to the heuristics.
+        assert_eq!(derive(None, None, None), None);
+    }
+
+    #[test]
     fn explicit_cache_override_wins() {
         let now: Timestamp = "2026-12-15T00:01:14Z".parse().unwrap();
         let timing = analyze_jobs_json(
@@ -301,13 +363,13 @@ mod tests {
             &JobLookup {
                 runner_name: None,
                 job_name: Some("clippy"),
-                cache_hit: Some(false),
+                cache_override: Some(CacheStatus::Partial),
                 now: Some(now),
             },
         )
         .unwrap()
         .unwrap();
-        assert_eq!(timing.cache_status, CacheStatus::Miss);
+        assert_eq!(timing.cache_status, CacheStatus::Partial);
     }
 
     #[test]
@@ -340,7 +402,7 @@ mod tests {
             &JobLookup {
                 runner_name: Some("nonexistent-runner"),
                 job_name: Some("Quality checks"),
-                cache_hit: None,
+                cache_override: None,
                 now: None,
             },
         )
@@ -358,7 +420,7 @@ mod tests {
             &JobLookup {
                 runner_name: None,
                 job_name: Some("does-not-exist"),
-                cache_hit: None,
+                cache_override: None,
                 now: None,
             },
         )

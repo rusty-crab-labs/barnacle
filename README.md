@@ -96,9 +96,12 @@ that counting difference, not from a parsing bug.
 The numbers are trustworthy when their semantics are known:
 
 - `hit` means an **exact primary-key match** as reported by the `cache-hit`
-  input. A fallback-key restore (stale but mostly warm) reports as `miss`, so a
-  miss streak after a lockfile or toolchain bump is expected, not broken
-  caching.
+  input. With only that boolean (`Swatinem/rust-cache` exposes nothing richer),
+  a fallback-key restore (stale but mostly warm) reports as `miss`, so a miss
+  streak after a lockfile or toolchain bump is expected, not broken caching.
+- Plain `actions/cache` can do better: pass its `cache-primary-key` and
+  `cache-matched-key` outputs and the column becomes three-state - `hit`
+  (exact), `partial` (fallback-key restore), `miss` (nothing restored).
 - `restore` is the cache restore step's duration. `save` is the save/post
   step's duration - visible only for jobs that had completed when barnacle
   looked. The job barnacle runs inside cannot observe its own save (it happens

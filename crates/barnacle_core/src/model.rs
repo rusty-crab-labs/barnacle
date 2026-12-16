@@ -200,8 +200,12 @@ impl CoverageSummary {
 #[serde(rename_all = "lowercase")]
 pub enum CacheStatus {
     Hit,
+    /// A fallback-key restore: stale but warm (`actions/cache` reports it via
+    /// `cache-matched-key` differing from `cache-primary-key`).
+    Partial,
     Miss,
     #[default]
+    #[serde(other)]
     Unknown,
 }
 

@@ -31,6 +31,12 @@ inputs:
     description: Optional explicit cache hit boolean (e.g. steps.cache.outputs.cache-hit).
     required: false
     default: ''
+  cache-primary-key:
+    description: The cache step's primary key (`steps.<id>.outputs.cache-primary-key` from actions/cache); with cache-matched-key, distinguishes partial restores from exact hits.
+    default: ""
+  cache-matched-key:
+    description: The key the cache was restored from (`steps.<id>.outputs.cache-matched-key`).
+    default: ""
   comment:
     description: Post or update the sticky PR comment when running on a pull request.
     required: false
@@ -190,6 +196,8 @@ runs:
         INPUT_TESTS: ${{ inputs.tests }}
         INPUT_COVERAGE: ${{ inputs.coverage }}
         INPUT_CACHE_HIT: ${{ inputs.cache-hit }}
+        INPUT_CACHE_PRIMARY_KEY: ${{ inputs.cache-primary-key }}
+        INPUT_CACHE_MATCHED_KEY: ${{ inputs.cache-matched-key }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_STEP_SUMMARY: ${{ inputs.step-summary }}
         INPUT_JOB_TIMING: ${{ inputs.job-timing }}
@@ -206,6 +214,8 @@ runs:
         [ -n "${INPUT_TESTS:-}" ] && args+=(--tests "${INPUT_TESTS}")
         [ -n "${INPUT_COVERAGE:-}" ] && args+=(--coverage "${INPUT_COVERAGE}")
         [ -n "${INPUT_CACHE_HIT:-}" ] && args+=(--cache-hit "${INPUT_CACHE_HIT}")
+        [ -n "${INPUT_CACHE_PRIMARY_KEY:-}" ] && args+=(--cache-primary-key "${INPUT_CACHE_PRIMARY_KEY}")
+        [ -n "${INPUT_CACHE_MATCHED_KEY:-}" ] && args+=(--cache-matched-key "${INPUT_CACHE_MATCHED_KEY}")
         [ "${INPUT_FAIL_ON_MISSING:-false}" != "true" ] && args+=(--allow-missing)
         [ -n "${INPUT_JOB_TIMING:-}" ] && args+=(--job-timing "${INPUT_JOB_TIMING}")
         [ -n "${INPUT_COMMENT:-}" ] && args+=(--comment "${INPUT_COMMENT}")

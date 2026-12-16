@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use barnacle_core::coverage;
 use barnacle_core::detect::{parse_coverage, parse_tests};
-use barnacle_core::github_jobs::{JobLookup, analyze_jobs_json};
+use barnacle_core::github_jobs::{JobLookup, analyze_jobs_json, cache_status_from_inputs};
 use barnacle_core::junit;
 use barnacle_core::model::CacheStatus;
 use barnacle_core::model::{JobSummary, TestSummary};
@@ -72,6 +72,17 @@ struct AnalyzeArgs {
     /// Explicit cache hit outcome (`true` or `false`), e.g. from `actions/cache`.
     #[arg(long)]
     cache_hit: Option<bool>,
+
+    /// The cache step's primary key (`steps.<id>.outputs.cache-primary-key`
+    /// from `actions/cache`); with --cache-matched-key it distinguishes
+    /// partial restores from exact hits.
+    #[arg(long)]
+    cache_primary_key: Option<String>,
+
+    /// The key the cache was actually restored from
+    /// (`steps.<id>.outputs.cache-matched-key`).
+    #[arg(long)]
+    cache_matched_key: Option<String>,
 
     /// Query the GitHub Actions API for job duration, step timings, and cache steps.
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
@@ -305,7 +316,11 @@ fn cmd_analyze(args: &AnalyzeArgs) -> Result<JobSummary> {
         let lookup = JobLookup {
             runner_name: runner_name.as_deref(),
             job_name: Some(&summary.job_name),
-            cache_hit: args.cache_hit,
+            cache_override: cache_status_from_inputs(
+                args.cache_hit,
+                args.cache_primary_key.as_deref(),
+                args.cache_matched_key.as_deref(),
+            ),
             now: None,
         };
         match client.fetch_job_timing(repo, run_id, &lookup) {
@@ -374,17 +389,17 @@ fn refresh_timings(payload: &str, summaries: &mut [JobSummary]) {
         if summary.job.as_ref().is_some_and(|t| t.complete) {
             continue;
         }
-        // Preserve an explicitly wired cache hit/miss; inference would
-        // otherwise downgrade it to the heuristics.
-        let cache_hit = match summary.job.as_ref().map(|t| t.cache_status) {
-            Some(CacheStatus::Hit) => Some(true),
-            Some(CacheStatus::Miss) => Some(false),
-            _ => None,
-        };
+        // Preserve the captured cache status; re-inference from step names
+        // would downgrade an explicitly wired hit, miss, or partial.
+        let cache_override = summary
+            .job
+            .as_ref()
+            .map(|t| t.cache_status)
+            .filter(|s| *s != CacheStatus::Unknown);
         let lookup = JobLookup {
             runner_name: None,
             job_name: Some(&summary.job_name),
-            cache_hit,
+            cache_override,
             now: None,
         };
         match analyze_jobs_json(payload, &lookup) {

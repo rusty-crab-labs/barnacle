@@ -566,6 +566,7 @@ fn format_coverage(covered: u64, total: u64) -> String {
 fn format_cache(status: CacheStatus, restore_ms: u64, save_ms: u64) -> String {
     let label = match status {
         CacheStatus::Hit => "hit",
+        CacheStatus::Partial => "partial",
         CacheStatus::Miss => "miss",
         CacheStatus::Unknown if restore_ms + save_ms > 0 => "ran",
         CacheStatus::Unknown => return "-".to_owned(),
@@ -731,6 +732,10 @@ mod tests {
         assert_eq!(
             format_cache(CacheStatus::Unknown, 0, 2_000),
             "ran (save 2.0s)"
+        );
+        assert_eq!(
+            format_cache(CacheStatus::Partial, 3_000, 0),
+            "partial (restore 3.0s)"
         );
         assert_eq!(format_cache(CacheStatus::Hit, 0, 0), "hit");
         assert_eq!(format_cache(CacheStatus::Unknown, 0, 0), "-");
