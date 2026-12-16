@@ -14,7 +14,7 @@ comment on pull requests.
 ## What it looks like
 
 The sticky pull request comment, one row per job, with slowest tests and job
-steps behind the fold:
+steps after the job summary:
 
 ![The sticky PR comment with tests, coverage, duration, and cache columns](docs/assets/barnacle-comment.png)
 
