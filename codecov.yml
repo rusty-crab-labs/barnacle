@@ -1,0 +1,11 @@
+# Codecov status checks.
+coverage:
+  status:
+    project:
+      default:
+        # The base report may come from an older rustc whose coverage
+        # instrumentation counts lines differently; observed drift across
+        # toolchains is up to ~1% with no code change. Fail only on drops
+        # beyond that; the hard 90% floor is enforced in CI by
+        # `cargo llvm-cov report --fail-under-lines 90`.
+        threshold: 1%
