@@ -111,8 +111,15 @@ runs:
         fi
 
         version="${INPUT_VERSION}"
+        resolve=""
+        float_ref='^v[0-9]+(\.[0-9]+)?$'
         if [ -z "${version}" ]; then
-          if [[ "${ACTION_REF}" == v* ]]; then
+          if [[ "${ACTION_REF}" =~ ${float_ref} ]]; then
+            # Floating major or major.minor ref (e.g. v0, v0.1): resolve to the
+            # newest release in that series when the binary is fetched below.
+            resolve="${ACTION_REF}"
+            version="latest"
+          elif [[ "${ACTION_REF}" == v* ]]; then
             version="${ACTION_REF}"
           else
             version="latest"
@@ -133,13 +140,19 @@ runs:
 
         archive="barnacle-${target}.${ext}"
         if [ "${version}" = "latest" ]; then
-          # The latest alias races the asset uploads that follow a release:
-          # for a minute after publishing it points at a release without
-          # binaries. Resolve to the newest release that carries the archive.
-          version="$(gh api "repos/${repo}/releases?per_page=10" \
-            --jq "[.[] | select(.assets[].name == \"${archive}\")][0].tag_name" || true)"
+          # The latest alias and floating refs both race the asset uploads that
+          # follow a release: for a minute after publishing, a tag points at a
+          # release without binaries. Resolve to the newest release that carries
+          # the archive; a floating ref stays in its series so @v0 never jumps
+          # to a v1 release.
+          jq_filter="select(.assets[].name == \"${archive}\")"
+          if [ -n "${resolve}" ]; then
+            jq_filter="select(.tag_name | startswith(\"${resolve}.\")) | ${jq_filter}"
+          fi
+          version="$(gh api "repos/${repo}/releases?per_page=100" \
+            --jq "[.[] | ${jq_filter}][0].tag_name" || true)"
           if [ -z "${version}" ] || [ "${version}" = "null" ]; then
-            echo "::error::No release of ${repo} carries ${archive}."
+            echo "::error::No ${resolve:-matching} release of ${repo} carries ${archive}."
             exit 1
           fi
         fi
