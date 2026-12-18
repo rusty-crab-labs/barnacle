@@ -46,7 +46,7 @@ inputs:
     required: false
     default: 'true'
   job-timing:
-    description: Fetch job duration, step timings, and cache steps from the GitHub Actions API.
+    description: "Fetch job duration, step timings, and cache steps from the GitHub Actions API. Requires the 'actions: read' permission."
     required: false
     default: 'true'
   fail-on-test-failure:
@@ -74,7 +74,7 @@ inputs:
     required: false
     default: ''
   github-token:
-    description: GitHub token for reading workflow job timings and updating sticky PR comments.
+    description: "GitHub token for reading workflow job timings (needs 'actions: read') and updating the sticky PR comment (needs 'pull-requests: write')."
     required: false
     default: ${{ github.token }}
 

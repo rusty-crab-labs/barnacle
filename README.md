@@ -36,13 +36,15 @@ The same summary on the workflow run page when `step-summary` is on:
 
 ## Quickstart (GitHub Action)
 
-Grant `pull-requests: write` to the workflow or job and add `rusty-crab-labs/barnacle@v0.1.1`
-at the end of each test job with `if: always()`:
+Grant `pull-requests: write` (post the comment) and `actions: read` (read job
+timing) to the workflow or job, and add `rusty-crab-labs/barnacle@v0.1.1` at the
+end of each test job with `if: always()`:
 
 ```yaml
 permissions:
   contents: read
   pull-requests: write
+  actions: read # job timing, step durations, and cache signals
 
 jobs:
   rust:
@@ -68,6 +70,10 @@ jobs:
           coverage: coverage/lcov.info
           cache-hit: ${{ steps.cache.outputs.cache-hit }}
 ```
+
+`actions: read` is what lets barnacle read the Duration and Cache columns from
+the Actions API; omit it only if you set `job-timing: false`. Without it the
+jobs API returns 403 and those two columns fall back to `-` or test-only time.
 
 Multiple jobs in the same workflow (`rust`, `ui`, `python`, `go`) merge their
 results into a single `<!-- barnacle:summary -->` sticky PR comment keyed by
