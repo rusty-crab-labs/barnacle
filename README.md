@@ -37,7 +37,7 @@ The same summary on the workflow run page when `step-summary` is on:
 ## Quickstart (GitHub Action)
 
 Grant `pull-requests: write` (post the comment) and `actions: read` (read job
-timing) to the workflow or job, and add `rusty-crab-labs/barnacle@v0.1.1` at the
+timing) to the workflow or job, and add `rusty-crab-labs/barnacle@v0.1.3` at the
 end of each test job with `if: always()`:
 
 ```yaml
@@ -63,7 +63,7 @@ jobs:
 
       - name: Audit Rust CI
         if: always()
-        uses: rusty-crab-labs/barnacle@v0.1.1
+        uses: rusty-crab-labs/barnacle@v0.1.3
         with:
           flag: rust
           junit: target/nextest/ci/junit.xml
