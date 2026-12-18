@@ -34,6 +34,8 @@ struct ApiJob {
     #[serde(default)]
     runner_name: Option<String>,
     #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
     created_at: Option<String>,
     #[serde(default)]
     started_at: Option<String>,
@@ -207,6 +209,7 @@ fn build_timing(
         cache_status,
         cache_restore_ms,
         cache_save_ms,
+        url: job.html_url.clone(),
     })
 }
 
@@ -256,6 +259,7 @@ mod tests {
           "name": "Run clippy and tests (ubuntu-latest)",
           "status": "in_progress",
           "runner_name": "GitHub Actions 7",
+          "html_url": "https://github.com/o/r/actions/runs/42/job/7",
           "created_at": "2026-12-15T00:00:00Z",
           "started_at": "2026-12-15T00:00:04Z",
           "completed_at": null,
@@ -311,6 +315,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(timing.name, "Run clippy and tests (ubuntu-latest)");
+        assert_eq!(
+            timing.url.as_deref(),
+            Some("https://github.com/o/r/actions/runs/42/job/7")
+        );
         assert_eq!(timing.queue_ms, 4_000);
         assert_eq!(timing.duration_ms, 70_000);
         assert!(!timing.complete, "in-progress job timing is a lower bound");

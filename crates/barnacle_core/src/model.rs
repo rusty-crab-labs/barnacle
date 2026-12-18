@@ -242,6 +242,11 @@ pub struct JobTiming {
     /// its own save, which runs after every analysis step.
     #[serde(default)]
     pub cache_save_ms: u64,
+    /// Direct link to this job's page in the GitHub UI (`html_url` from the
+    /// jobs API). Absent when the jobs lookup did not run; callers fall back to
+    /// the run-level URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// Everything one CI job reports. This is the unit that is serialized to
@@ -452,6 +457,7 @@ mod tests {
             complete: true,
             cache_restore_ms: 0,
             cache_save_ms: 0,
+            url: None,
         });
         let compacted = job.compact();
         assert!(compacted.tests.as_ref().unwrap().failures.is_empty());

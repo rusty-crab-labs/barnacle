@@ -40,7 +40,6 @@ struct EmbeddedState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryView {
     pub commit: Option<CommitMeta>,
-    pub run: Option<RunMeta>,
     pub rows: Vec<JobRow>,
     pub totals: Option<TotalsRow>,
     pub total_failed: u64,
@@ -59,13 +58,6 @@ pub struct CommitMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunMeta {
-    pub label: String,
-    pub run_id: u64,
-    pub url: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobRow {
     pub job_name: String,
     pub flag: String,
@@ -73,6 +65,9 @@ pub struct JobRow {
     pub coverage: String,
     pub duration: String,
     pub cache: String,
+    /// Link target for the job name: the exact job page when known, else the
+    /// run page, else `None` (no repo URL available).
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,19 +105,6 @@ impl SummaryView {
                 short_sha: sha[..sha.len().min(7)].to_owned(),
                 url: base_url.map(|u| format!("{u}/commit/{sha}")),
             });
-
-        let run = jobs.iter().find_map(|j| j.run_id).map(|run_id| {
-            let label = jobs
-                .iter()
-                .find_map(|j| j.workflow.as_deref())
-                .unwrap_or("Workflow run")
-                .to_owned();
-            RunMeta {
-                label,
-                run_id,
-                url: base_url.map(|u| format!("{u}/actions/runs/{run_id}")),
-            }
-        });
 
         let mut rows = Vec::with_capacity(jobs.len());
         let mut sum_passed = 0u64;
@@ -207,6 +189,16 @@ impl SummaryView {
                 });
             }
 
+            let url = job
+                .job
+                .as_ref()
+                .and_then(|j| j.url.clone())
+                .filter(|u| !u.is_empty())
+                .or_else(|| match (base_url, job.run_id) {
+                    (Some(base), Some(run_id)) => Some(format!("{base}/actions/runs/{run_id}")),
+                    _ => None,
+                });
+
             rows.push(JobRow {
                 job_name: job.job_name.clone(),
                 flag: job.flag.clone(),
@@ -214,6 +206,7 @@ impl SummaryView {
                 coverage,
                 duration,
                 cache,
+                url,
             });
         }
 
@@ -240,7 +233,6 @@ impl SummaryView {
 
         Self {
             commit,
-            run,
             rows,
             totals,
             total_failed: sum_failed,
@@ -274,8 +266,12 @@ impl SummaryView {
             .rows
             .iter()
             .map(|r| {
+                let job_cell = match &r.url {
+                    Some(url) => link(&code(&r.job_name), url),
+                    None => code(&r.job_name),
+                };
                 vec![
-                    code(&r.job_name),
+                    job_cell,
                     code(&r.flag),
                     r.tests.clone(),
                     r.coverage.clone(),
@@ -382,17 +378,6 @@ impl SummaryView {
             match &commit.url {
                 Some(url) => parts.push(format!("Commit: {}", link(&short, url))),
                 None => parts.push(format!("Commit: {short}")),
-            }
-        }
-        if let Some(run) = &self.run {
-            let text = format!("{} #{}", run.label, run.run_id);
-            match &run.url {
-                Some(url) => parts.push(format!("Run: {}", link(&text, url))),
-                None => parts.push(format!(
-                    "Run: {} {}",
-                    run.label,
-                    code(&format!("#{}", run.run_id))
-                )),
             }
         }
         (!parts.is_empty()).then(|| parts.join(" | "))
@@ -648,6 +633,7 @@ mod tests {
             cache_status: CacheStatus::Hit,
             cache_restore_ms: 2_500,
             cache_save_ms: 0,
+            url: Some(format!("https://example.test/actions/runs/99/job/{flag}")),
         });
         job
     }
@@ -680,6 +666,40 @@ mod tests {
         assert_eq!(totals.job_count, 2);
         assert_eq!(totals.coverage.as_deref(), Some("90.0% (180/200)"));
         assert_eq!(totals.duration.as_deref(), Some("2m 10s"));
+    }
+
+    #[test]
+    fn job_cell_links_exact_job_then_falls_back_to_run() {
+        let base = Some("https://github.com/o/r");
+
+        // Exact job URL from the jobs API wins and renders as a linked code span.
+        let exact = sample_job("rust", "abcdef1", false);
+        let view = SummaryView::build(std::slice::from_ref(&exact), base);
+        assert_eq!(
+            view.rows[0].url.as_deref(),
+            Some("https://example.test/actions/runs/99/job/rust")
+        );
+        let md = render_markdown(std::slice::from_ref(&exact), base);
+        assert!(
+            md.contains("[`test-rust`](https://example.test/actions/runs/99/job/rust)"),
+            "{md}"
+        );
+        assert!(!md.contains("Run:"), "the Run: line is gone");
+
+        // No job URL: fall back to the run page from run_id + repo URL.
+        let mut no_url = sample_job("go", "abcdef1", false);
+        no_url.job.as_mut().unwrap().url = None;
+        let view = SummaryView::build(std::slice::from_ref(&no_url), base);
+        assert_eq!(
+            view.rows[0].url.as_deref(),
+            Some("https://github.com/o/r/actions/runs/99")
+        );
+
+        // No repo URL and no job URL: no link.
+        let mut bare = sample_job("py", "abcdef1", false);
+        bare.job.as_mut().unwrap().url = None;
+        let view = SummaryView::build(std::slice::from_ref(&bare), None);
+        assert_eq!(view.rows[0].url, None);
     }
 
     #[test]
