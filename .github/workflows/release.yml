@@ -177,6 +177,39 @@ jobs:
             --repo "${{ github.repository }}" \
             --clobber
 
+  major-tag:
+    name: Move the major version tag
+    needs: [release, upload-assets]
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create token for release app
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Move the major tag to this release
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          major="v${VERSION%%.*}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "${major}" "v${VERSION}^{}"
+          git push -f origin "refs/tags/${major}"
+          echo "::notice::Moved ${major} to v${VERSION}."
+
   # Publish crates to crates.io in dependency order via trusted publishing.
   # One-time setup before first automated publish: run `cargo publish` once for
   # `barnacle_core` then `barnacle_cli`, and configure GitHub Actions trusted
