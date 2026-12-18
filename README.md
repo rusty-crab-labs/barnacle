@@ -37,7 +37,7 @@ The same summary on the workflow run page when `step-summary` is on:
 ## Quickstart (GitHub Action)
 
 Grant `pull-requests: write` (post the comment) and `actions: read` (read job
-timing) to the workflow or job, and add `rusty-crab-labs/barnacle@v0.1.3` at the
+timing) to the workflow or job, and add `rusty-crab-labs/barnacle@v0` at the
 end of each test job with `if: always()`:
 
 ```yaml
@@ -63,7 +63,7 @@ jobs:
 
       - name: Audit Rust CI
         if: always()
-        uses: rusty-crab-labs/barnacle@v0.1.3
+        uses: rusty-crab-labs/barnacle@v0
         with:
           flag: rust
           junit: target/nextest/ci/junit.xml
@@ -74,6 +74,9 @@ jobs:
 `actions: read` is what lets barnacle read the Duration and Cache columns from
 the Actions API; omit it only if you set `job-timing: false`. Without it the
 jobs API returns 403 and those two columns fall back to `-` or test-only time.
+
+`@v0` tracks the latest `0.x` release. Pin an exact tag (`@v0.1.4`) or a commit
+SHA instead if you need immutable, reproducible runs.
 
 Multiple jobs in the same workflow (`rust`, `ui`, `python`, `go`) merge their
 results into a single `<!-- barnacle:summary -->` sticky PR comment keyed by
