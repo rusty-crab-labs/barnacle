@@ -22,7 +22,7 @@ jobs:
         uses: crate-ci/typos@v1.49.0
 
       - name: Check Conventional Commits with convcommit
-        uses: rusty-crab-labs/convcommit@v0.1.3
+        uses: rusty-crab-labs/convcommit@v0
 
       - name: Install dprint
         run: curl -fsSL https://dprint.dev/install.sh | sh
