@@ -208,7 +208,10 @@ enum CommentMethod {
     Patch,
 }
 
-fn is_forbidden(err: &anyhow::Error) -> bool {
+/// True when the error chain carries a 403/404 from the GitHub API. For a
+/// comment write that means a missing `pull-requests: write`; for the jobs API
+/// it means a missing `actions: read`.
+pub(crate) fn is_forbidden(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<ureq::Error>(),

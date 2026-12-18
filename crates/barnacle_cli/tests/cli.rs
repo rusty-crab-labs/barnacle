@@ -190,6 +190,65 @@ fn missing_patterns_and_fail_on_test_failure_flags() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn run_warns_but_succeeds_when_the_jobs_api_denies_access() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let (method, path, _) = read_http_request(&mut stream);
+        assert_eq!(method, "GET");
+        assert!(path.contains("/actions/runs/1/jobs"), "{path}");
+        let body = r#"{"message":"Resource not accessible by integration"}"#;
+        let resp = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+
+    let dir = temp_dir("jobs403");
+    let out_json = dir.join("out.json");
+    let api_url = format!("http://{addr}");
+    // Job timing is best-effort: a 403 from the jobs API warns but the run
+    // still succeeds and writes a summary with no job block.
+    run_from_args([
+        "barnacle",
+        "run",
+        "--comment",
+        "false",
+        "--step-summary",
+        "false",
+        "--job-timing",
+        "true",
+        "--flag",
+        "rust",
+        "--junit",
+        fixture("nextest-junit.xml").to_str().unwrap(),
+        "--repo",
+        "o/r",
+        "--run-id",
+        "1",
+        "--api-url",
+        &api_url,
+        "--github-token",
+        "test-token",
+        "--out",
+        out_json.to_str().unwrap(),
+    ])
+    .unwrap();
+
+    server.join().unwrap();
+    let summary: JobSummary =
+        serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
+    assert!(
+        summary.job.is_none(),
+        "a 403 jobs lookup leaves timing unset"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[derive(Default)]
 struct MockState {
     comments: Vec<(u64, String)>,

@@ -335,7 +335,7 @@ fn cmd_analyze(args: &AnalyzeArgs) -> Result<JobSummary> {
                 "no matching job found in run {run_id} for {:?}",
                 summary.job_name
             )),
-            Err(err) => warn(&format!("skipping job timing lookup: {err:#}")),
+            Err(err) => warn(&job_timing_warning(&err)),
         }
     }
 
@@ -656,11 +656,38 @@ fn warn(msg: &str) {
     }
 }
 
+/// Warning text for a failed job-timing lookup. A 403/404 from the jobs API
+/// almost always means the github-token lacks `actions: read`, so point there
+/// instead of surfacing a bare HTTP status.
+fn job_timing_warning(err: &anyhow::Error) -> String {
+    if crate::github::is_forbidden(err) {
+        format!(
+            "job timing unavailable: the github-token lacks 'actions: read'; grant it to \
+             fill the Duration and Cache columns ({err:#})"
+        )
+    } else {
+        format!("skipping job timing lookup: {err:#}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use barnacle_core::model::{CacheStatus, JobSummary, JobTiming};
 
-    use crate::{refresh_files, refresh_timings};
+    use crate::{job_timing_warning, refresh_files, refresh_timings};
+
+    #[test]
+    fn job_timing_warning_points_at_the_missing_permission() {
+        let denied = anyhow::Error::new(ureq::Error::StatusCode(403));
+        let msg = job_timing_warning(&denied);
+        assert!(msg.contains("actions: read"), "{msg}");
+        assert!(msg.contains("403"), "{msg}");
+
+        let other = anyhow::anyhow!("connection reset by peer");
+        let msg = job_timing_warning(&other);
+        assert!(msg.contains("skipping job timing lookup"), "{msg}");
+        assert!(!msg.contains("actions: read"), "{msg}");
+    }
 
     #[test]
     fn refresh_replaces_incomplete_timings_only() {
