@@ -102,7 +102,7 @@ impl SummaryView {
             .iter()
             .find_map(|j| j.head_sha.as_deref())
             .map(|sha| CommitMeta {
-                short_sha: sha[..sha.len().min(7)].to_owned(),
+                short_sha: sha.chars().take(7).collect(),
                 url: base_url.map(|u| format!("{u}/commit/{sha}")),
             });
 
@@ -759,5 +759,15 @@ mod tests {
         );
         assert_eq!(format_cache(CacheStatus::Hit, 0, 0), "hit");
         assert_eq!(format_cache(CacheStatus::Unknown, 0, 0), "-");
+    }
+
+    #[test]
+    fn short_sha_truncates_by_char_not_byte() {
+        // A multi-byte head_sha must truncate on a char boundary, not panic on a
+        // byte slice that splits a codepoint.
+        let mut job = JobSummary::new("rust", "rust");
+        job.head_sha = Some("\u{e9}".repeat(8));
+        let view = SummaryView::build(std::slice::from_ref(&job), None);
+        assert_eq!(view.commit.unwrap().short_sha, "\u{e9}".repeat(7));
     }
 }
