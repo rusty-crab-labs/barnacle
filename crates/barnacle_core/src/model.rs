@@ -59,7 +59,13 @@ pub struct TestRef {
 
 impl TestRef {
     pub fn display_name(&self) -> String {
-        if self.suite.is_empty() {
+        // GoogleTest/ctest JUnit puts the full `Suite.Test` id in both
+        // `classname` and `name`; prefixing it again would double it.
+        let qualified = self
+            .name
+            .strip_prefix(self.suite.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', ':']));
+        if self.suite.is_empty() || qualified {
             self.name.clone()
         } else {
             format!("{}::{}", self.suite, self.name)
@@ -470,6 +476,19 @@ mod tests {
             .display_name(),
             "pkg::only_name"
         );
+        let named = |suite: &str, name: &str| {
+            TestRef {
+                suite: suite.to_owned(),
+                name: name.to_owned(),
+                ..TestRef::default()
+            }
+            .display_name()
+        };
+        assert_eq!(named("Compute.Adds", "Compute.Adds"), "Compute.Adds");
+        assert_eq!(named("Compute", "Compute.Adds"), "Compute.Adds");
+        assert_eq!(named("mod", "mod::case"), "mod::case");
+        // A shared prefix that is not a separator boundary is not qualified.
+        assert_eq!(named("Compute", "ComputeAdds"), "Compute::ComputeAdds");
 
         assert_eq!(seconds_to_ms(-1.0), 0);
         assert_eq!(seconds_to_ms(f64::NAN), 0);
