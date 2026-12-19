@@ -28,6 +28,7 @@ jobs:
           filters: |
             rust:
               - 'crates/**'
+              - 'proto/**'
               - 'action.yml'
               - 'Cargo.*'
               - 'rust-toolchain.toml'
@@ -67,7 +68,9 @@ jobs:
         env:
           # The ci nextest profile writes JUnit XML with per-test timings.
           NEXTEST_PROFILE: ci
-        run: cargo llvm-cov nextest --workspace --locked --lcov --output-path lcov.info --fail-under-lines 90
+        # Generated Protobuf code is excluded; ci-proto.yml checks that it
+        # matches the schema instead.
+        run: cargo llvm-cov nextest --workspace --locked --ignore-filename-regex 'barnacle_proto/src/gen/' --lcov --output-path lcov.info --fail-under-lines 90
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7

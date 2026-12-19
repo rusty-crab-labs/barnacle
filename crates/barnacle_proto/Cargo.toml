@@ -1,0 +1,17 @@
+[package]
+name = "barnacle_proto"
+version.workspace = true
+categories.workspace = true
+edition.workspace = true
+keywords.workspace = true
+license.workspace = true
+readme = "README.md"
+repository.workspace = true
+rust-version.workspace = true
+description = "Protobuf ingest contract between the barnacle CLI and the Barnacle control plane"
+
+[lints]
+workspace = true
+
+[dependencies]
+prost.workspace = true

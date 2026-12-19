@@ -1,0 +1,131 @@
+syntax = "proto3";
+
+package barnacle.ingest.v1;
+
+// One CI job's results, sent by `barnacle ingest` to `POST /v1/ingest`.
+//
+// The run identity (repository, run ID and attempt, commit, ref, event,
+// workflow) comes from the GitHub Actions OIDC token that authenticates the
+// request, so it is not repeated here.
+message IngestRequest {
+  // Job display name as shown in the GitHub UI, including matrix values, so
+  // each matrix combination of a job is stored separately.
+  string job_name = 1;
+  // Component flag, for example `rust` or `ui`.
+  string flag = 2;
+  // Pull request number, when the run belongs to one.
+  optional uint64 pr_number = 3;
+  // Every test case the job ran, not a capped selection.
+  repeated TestCase tests = 4;
+  // Coverage totals for the flag; unset when the job reported no coverage.
+  Coverage coverage = 5;
+  // Job timing and cache signals; unset when timings were not collected.
+  JobTiming job = 6;
+}
+
+message TestCase {
+  string suite = 1;
+  string name = 2;
+  TestStatus status = 3;
+  uint64 duration_ms = 4;
+  // Attempts before the final status within this run; 0 when the first
+  // attempt decided it.
+  uint32 retries = 5;
+}
+
+enum TestStatus {
+  TEST_STATUS_UNSPECIFIED = 0;
+  TEST_STATUS_PASSED = 1;
+  TEST_STATUS_FAILED = 2;
+  TEST_STATUS_SKIPPED = 3;
+}
+
+message Coverage {
+  // Formats of the reports merged into these totals.
+  repeated CoverageFormat formats = 1;
+  uint64 lines_covered = 2;
+  uint64 lines_total = 3;
+  uint64 branches_covered = 4;
+  uint64 branches_total = 5;
+}
+
+enum CoverageFormat {
+  COVERAGE_FORMAT_UNSPECIFIED = 0;
+  COVERAGE_FORMAT_LCOV = 1;
+  COVERAGE_FORMAT_LLVM_COV_JSON = 2;
+  COVERAGE_FORMAT_COBERTURA = 3;
+}
+
+message JobTiming {
+  // Wall-clock time from job start until the report was generated.
+  uint64 duration_ms = 1;
+  // Job start as Unix epoch milliseconds.
+  optional uint64 started_at_ms = 2;
+  uint64 queue_ms = 3;
+  // `RUNNER_OS`, for example `Linux`.
+  string runner_os = 4;
+  // False while the job is still running, which is the usual case: a job
+  // reporting on itself cannot observe its own completion, so `duration_ms`
+  // is a lower bound.
+  bool complete = 5;
+  // Job conclusion, when `complete` is true.
+  optional string conclusion = 6;
+  CacheStatus cache_status = 7;
+  // Time spent restoring caches.
+  uint64 cache_restore_ms = 8;
+  // Time spent saving caches; 0 while the job is still running.
+  uint64 cache_save_ms = 9;
+  // Slowest steps, longest first.
+  repeated StepTiming slowest_steps = 10;
+}
+
+enum CacheStatus {
+  // No cache steps found, or the status could not be determined.
+  CACHE_STATUS_UNSPECIFIED = 0;
+  CACHE_STATUS_HIT = 1;
+  // Restored from a fallback key: stale but warm.
+  CACHE_STATUS_PARTIAL = 2;
+  CACHE_STATUS_MISS = 3;
+}
+
+message StepTiming {
+  string name = 1;
+  uint64 duration_ms = 2;
+  optional string conclusion = 3;
+}
+
+// Comparisons for the stored job, rendered into the PR comment.
+message IngestResponse {
+  // Duration baseline on the default branch; unset when there are too few
+  // runs to compare against.
+  DurationBaseline duration = 1;
+  // Coverage baseline for the flag on the default branch; unset when there is
+  // no coverage history.
+  CoverageBaseline coverage = 2;
+  // Tests from this job that are currently classified as flaky.
+  repeated FlakyTest flaky_tests = 3;
+}
+
+message DurationBaseline {
+  // Median duration of this job on the default branch over the window.
+  uint64 p50_ms = 1;
+  uint32 window_days = 2;
+  // Number of runs the median was computed from.
+  uint32 samples = 3;
+}
+
+message CoverageBaseline {
+  uint64 lines_covered = 1;
+  uint64 lines_total = 2;
+  // Default-branch commit the baseline was measured on.
+  string head_sha = 3;
+}
+
+message FlakyTest {
+  string suite = 1;
+  string name = 2;
+  // Failures within the detection window that were classified as flaky.
+  uint32 flaky_failures = 3;
+  // Runs of the test within the detection window.
+  uint32 runs = 4;
+}

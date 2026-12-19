@@ -14,6 +14,11 @@ Actions job timings into multi-job sticky pull request summaries.
   zero filesystem I/O, network I/O, or presentation code.
 - `crates/barnacle_cli`: `barnacle` CLI binary, GitHub REST client, GFM AST
   renderer, and deflate-compressed sticky comment state merging.
+- `proto/`: Protobuf schemas (`buf`) for the control-plane ingest API, the
+  source of truth for `crates/barnacle_proto`.
+- `crates/barnacle_proto`: Rust types generated from `proto/` with `buf generate`.
+  The generated code is committed; regenerate it with `just proto-gen`, never
+  edit it by hand.
 
 ## Workflow
 
@@ -61,7 +66,7 @@ just verify
   or `adds`.
 - Allowed types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`,
   `revert`, `style`, `test`.
-- Scopes: `crates/<name>`, `action`, `ci`, `docs`, `adr`.
+- Scopes: `crates/<name>`, `proto`, `action`, `ci`, `docs`, `adr`.
 - Keep the body minimal. The subject alone is often enough; add body lines only for
   the non-obvious _why_. Do not restate the diff or enumerate every file changed.
 - Subject <= 50 characters. Wrap body lines at 72 columns and keep the body to a

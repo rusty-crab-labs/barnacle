@@ -1,0 +1,9 @@
+version: v2
+# Deletes the output directory first, so code for removed schemas goes away.
+clean: true
+plugins:
+  # neoeinstein-prost v0.5.0 generates code for prost 0.14.
+  - remote: buf.build/community/neoeinstein-prost:v0.5.0
+    out: ../crates/barnacle_proto/src/gen
+    opt:
+      - flat_output_dir

@@ -8,6 +8,7 @@
 - [prek](https://github.com/j178/prek) (`cargo install prek` or `brew install prek`)
 - [dprint](https://dprint.dev) (`cargo install dprint`)
 - [typos](https://github.com/crate-ci/typos) (`cargo install typos-cli` or `brew install typos-cli`)
+- [buf](https://buf.build/docs/installation) (`brew install bufbuild/buf/buf`), for `proto/`
 
 Initialize local git hooks once:
 

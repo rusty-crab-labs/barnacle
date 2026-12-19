@@ -211,9 +211,9 @@ jobs:
           echo "::notice::Moved ${major} to v${VERSION}."
 
   # Publish crates to crates.io in dependency order via trusted publishing.
-  # One-time setup before first automated publish: run `cargo publish` once for
-  # `barnacle_core` then `barnacle_cli`, and configure GitHub Actions trusted
-  # publishing (`rusty-crab-labs/barnacle` + `release.yml`) on crates.io.
+  # One-time setup before a crate's first automated publish: run `cargo
+  # publish` once for it, and configure GitHub Actions trusted publishing
+  # (`rusty-crab-labs/barnacle` + `release.yml`) on crates.io.
   crates:
     name: Publish crates to crates.io
     needs: release
@@ -241,7 +241,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')"
-          for crate in barnacle_core barnacle_cli; do
+          for crate in barnacle_core barnacle_proto barnacle_cli; do
             echo "::group::publish $crate v$version"
             if curl -sf -H 'User-Agent: barnacle-release (github.com/rusty-crab-labs/barnacle)' \
                 "https://crates.io/api/v1/crates/${crate}/${version}" >/dev/null; then

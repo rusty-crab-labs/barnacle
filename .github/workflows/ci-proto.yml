@@ -1,0 +1,70 @@
+name: Verify Protobuf contracts
+
+# No `paths:` trigger filters, for the same reason as ci-rust.yml: a skipped
+# job still reports a check run, a workflow that never starts does not.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      proto: ${{ steps.filter.outputs.proto }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: |
+            proto:
+              - 'proto/**'
+              - 'crates/barnacle_proto/src/gen/**'
+              - '.github/workflows/ci-proto.yml'
+
+  lint-proto:
+    name: Lint schemas and check breaking changes
+    needs: changes
+    if: needs.changes.outputs.proto == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Buf
+        uses: bufbuild/buf-setup-action@v1.47.2
+        with:
+          github_token: ${{ github.token }}
+
+      - name: Lint Protobuf schemas
+        run: buf lint proto
+
+      - name: Check Protobuf formatting
+        run: buf format --diff --exit-code proto
+
+      - name: Check generated Rust code is up to date
+        run: |
+          (cd proto && buf generate)
+          if [ -n "$(git status --porcelain -- crates/barnacle_proto/src/gen)" ]; then
+            git status --short -- crates/barnacle_proto/src/gen
+            echo "::error::crates/barnacle_proto/src/gen is stale; run 'just proto-gen' and commit the result."
+            exit 1
+          fi
+
+      - name: Check for breaking changes against main
+        if: github.event_name == 'pull_request'
+        run: |
+          # Released clients pin a major version and keep sending v1, so a
+          # wire or generated-code break in v1 must fail review.
+          if ! git cat-file -e origin/main:proto/buf.yaml 2>/dev/null; then
+            echo "::notice::main has no proto/ yet; nothing to compare against."
+            exit 0
+          fi
+          buf breaking proto --against ".git#ref=origin/main,subdir=proto"

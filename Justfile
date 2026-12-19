@@ -17,18 +17,27 @@ fmt:
     cargo fmt --all
 
 # Run all quality checks, linters, tests, and coverage gate (>= 90%)
-verify: verify-quality verify-rust
+verify: verify-quality verify-proto verify-rust
 
 # Check formatting and spelling
 verify-quality:
     typos
     dprint check
 
-# Run rustfmt check, clippy, and tests with >= 90% line coverage
+# Lint and format-check the Protobuf schemas
+verify-proto:
+    buf lint proto
+    buf format --diff --exit-code proto
+
+# Regenerate barnacle_proto's Rust code from proto/
+proto-gen:
+    cd proto && buf generate
+
+# Run rustfmt check, clippy, and tests with >= 90% line coverage (generated code excluded)
 verify-rust:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
-    cargo llvm-cov --workspace --locked --fail-under-lines 90
+    cargo llvm-cov --workspace --locked --ignore-filename-regex 'barnacle_proto/src/gen/' --fail-under-lines 90
 
 # Build the workspace
 build:
@@ -40,7 +49,7 @@ test:
 
 # Print per-file test coverage summary
 coverage:
-    cargo llvm-cov --workspace --locked --summary-only
+    cargo llvm-cov --workspace --locked --ignore-filename-regex 'barnacle_proto/src/gen/' --summary-only
 
 # Run the barnacle CLI
 run *args:

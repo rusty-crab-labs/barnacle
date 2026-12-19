@@ -36,6 +36,8 @@ repos:
         entry: rustfmt --edition 2024
         language: system
         types: [rust]
+        # buf output, compared verbatim by the ci-proto freshness check.
+        exclude: ^crates/barnacle_proto/src/gen/
         stages: [pre-commit]
 
       - id: cargo-clippy
