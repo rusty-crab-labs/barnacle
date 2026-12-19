@@ -73,6 +73,9 @@ jobs:
         uses: codecov/codecov-action@v7
         with:
           files: lcov.info
+          # Without this the uploader also picks up the LCOV and Cobertura
+          # test fixtures and merges their made-up hits into real files.
+          disable_search: true
           token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Build release CLI for dogfooding
