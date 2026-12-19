@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde::Deserialize;
 
-use crate::model::{CoverageFormat, CoverageReport, CoverageSummary, FileCoverage};
+use crate::model::{CoverageFormat, CoverageReport, CoverageSummary, FileCoverage, LineCoverage};
 use crate::{Error, Result};
 
 type BranchKey = (u64, String, String);
@@ -128,11 +128,13 @@ struct LcovAcc {
 
 impl LcovAcc {
     fn into_file(self, path: String) -> FileCoverage {
-        let (lines_covered, lines_total) = if self.lines.is_empty() {
-            (self.lh.min(self.lf), self.lf)
+        let lines = if self.lines.is_empty() {
+            LineCoverage::Counts {
+                covered: self.lh.min(self.lf),
+                total: self.lf,
+            }
         } else {
-            let covered = self.lines.values().filter(|&&h| h > 0).count() as u64;
-            (covered, self.lines.len() as u64)
+            LineCoverage::Detailed(self.lines)
         };
         let (branches_covered, branches_total) = if self.branches.is_empty() {
             (self.brh.min(self.brf), self.brf)
@@ -142,8 +144,7 @@ impl LcovAcc {
         };
         FileCoverage {
             path,
-            lines_covered,
-            lines_total,
+            lines,
             branches_covered,
             branches_total,
         }
@@ -200,15 +201,19 @@ pub fn parse_llvm_cov_json(input: &str) -> Result<CoverageReport> {
     }
 
     let mut by_path: BTreeMap<String, FileCoverage> = BTreeMap::new();
-    let mut fallback_totals: Option<FileCoverage> = None;
+    // cargo llvm-cov JSON reports per-file summary counts with no line numbers,
+    // so totals accumulate as plain counts: (covered, total, br_covered, br_total).
+    let mut fallback_totals: Option<(u64, u64, u64, u64)> = None;
 
     for unit in export.data {
         for file in unit.files {
             let path = normalize_path(&file.filename);
             let incoming = FileCoverage {
                 path: path.clone(),
-                lines_covered: file.summary.lines.covered.min(file.summary.lines.count),
-                lines_total: file.summary.lines.count,
+                lines: LineCoverage::Counts {
+                    covered: file.summary.lines.covered.min(file.summary.lines.count),
+                    total: file.summary.lines.count,
+                },
                 branches_covered: file
                     .summary
                     .branches
@@ -220,21 +225,23 @@ pub fn parse_llvm_cov_json(input: &str) -> Result<CoverageReport> {
         }
         // `--summary-only` omits `files` and emits only `totals`.
         if let Some(totals) = unit.totals {
-            let entry = fallback_totals.get_or_insert_with(|| FileCoverage {
-                path: "<totals>".to_owned(),
-                ..FileCoverage::default()
-            });
-            entry.lines_covered += totals.lines.covered.min(totals.lines.count);
-            entry.lines_total += totals.lines.count;
-            entry.branches_covered += totals.branches.covered.min(totals.branches.count);
-            entry.branches_total += totals.branches.count;
+            let acc = fallback_totals.get_or_insert((0, 0, 0, 0));
+            acc.0 += totals.lines.covered.min(totals.lines.count);
+            acc.1 += totals.lines.count;
+            acc.2 += totals.branches.covered.min(totals.branches.count);
+            acc.3 += totals.branches.count;
         }
     }
 
     let files = if !by_path.is_empty() {
         by_path.into_values().collect()
-    } else if let Some(totals) = fallback_totals {
-        vec![totals]
+    } else if let Some((covered, total, br_covered, br_total)) = fallback_totals {
+        vec![FileCoverage {
+            path: "<totals>".to_owned(),
+            lines: LineCoverage::Counts { covered, total },
+            branches_covered: br_covered,
+            branches_total: br_total,
+        }]
     } else {
         Vec::new()
     };
@@ -294,8 +301,10 @@ pub fn parse_cobertura(input: &str) -> Result<CoverageReport> {
         let bc = attr_u64(root, "branches-covered").unwrap_or(0);
         vec![FileCoverage {
             path: "<totals>".to_owned(),
-            lines_covered: lc.min(lv),
-            lines_total: lv,
+            lines: LineCoverage::Counts {
+                covered: lc.min(lv),
+                total: lv,
+            },
             branches_covered: bc.min(bv),
             branches_total: bv,
         }]
@@ -317,16 +326,13 @@ struct CoberturaAcc {
 
 impl CoberturaAcc {
     fn into_file(self, path: String) -> FileCoverage {
-        let lines_covered = self.lines.values().filter(|&&h| h > 0).count() as u64;
-        let lines_total = self.lines.len() as u64;
         let (branches_covered, branches_total) = self
             .branches
             .values()
             .fold((0u64, 0u64), |(cov, tot), &(c, t)| (cov + c, tot + t));
         FileCoverage {
             path,
-            lines_covered,
-            lines_total,
+            lines: LineCoverage::Detailed(self.lines),
             branches_covered,
             branches_total,
         }
@@ -376,14 +382,13 @@ fn normalize_path(path: &str) -> String {
         .to_owned()
 }
 
+/// Merge `incoming` into the entry for its path. Line coverage unions when both
+/// sides carry line numbers; otherwise, and for branches, the larger side wins
+/// (an exact union is impossible without per-line or per-branch identity).
 fn merge_file(map: &mut BTreeMap<String, FileCoverage>, incoming: FileCoverage) {
     match map.get_mut(&incoming.path) {
         Some(existing) => {
-            existing.lines_total = existing.lines_total.max(incoming.lines_total);
-            existing.lines_covered = existing
-                .lines_covered
-                .max(incoming.lines_covered)
-                .min(existing.lines_total);
+            existing.lines = merge_lines(std::mem::take(&mut existing.lines), incoming.lines);
             existing.branches_total = existing.branches_total.max(incoming.branches_total);
             existing.branches_covered = existing
                 .branches_covered
@@ -392,6 +397,25 @@ fn merge_file(map: &mut BTreeMap<String, FileCoverage>, incoming: FileCoverage) 
         }
         None => {
             map.insert(incoming.path.clone(), incoming);
+        }
+    }
+}
+
+fn merge_lines(a: LineCoverage, b: LineCoverage) -> LineCoverage {
+    match (a, b) {
+        (LineCoverage::Detailed(mut acc), LineCoverage::Detailed(other)) => {
+            for (line, hits) in other {
+                let entry = acc.entry(line).or_insert(0);
+                *entry = entry.saturating_add(hits);
+            }
+            LineCoverage::Detailed(acc)
+        }
+        (a, b) => {
+            let total = a.total().max(b.total());
+            LineCoverage::Counts {
+                covered: a.covered().max(b.covered()).min(total),
+                total,
+            }
         }
     }
 }
@@ -416,14 +440,23 @@ pub fn summarize(reports: &[CoverageReport]) -> CoverageSummary {
         formats: formats.into_iter().collect(),
         ..CoverageSummary::default()
     };
-    for file in by_path.values().chain(synthetic.iter()) {
-        if file.path != "<totals>" {
-            summary.files += 1;
-        }
-        summary.lines_covered += file.lines_covered;
-        summary.lines_total += file.lines_total;
+    for file in by_path.values() {
+        summary.files += 1;
+        summary.lines_covered += file.lines.covered();
+        summary.lines_total += file.lines.total();
         summary.branches_covered += file.branches_covered;
         summary.branches_total += file.branches_total;
+    }
+    // A `<totals>` entry is a summary-only fallback for a whole report. Fold it
+    // in only when no per-file data exists; adding it on top of per-file reports
+    // would double-count code that was reported both ways.
+    if by_path.is_empty() {
+        for file in &synthetic {
+            summary.lines_covered += file.lines.covered();
+            summary.lines_total += file.lines.total();
+            summary.branches_covered += file.branches_covered;
+            summary.branches_total += file.branches_total;
+        }
     }
     summary
 }
@@ -546,5 +579,31 @@ end_of_record
         assert!(parse_lcov("just some text").is_err());
         assert!(parse_cobertura("<testsuite/>").is_err());
         assert!(parse_llvm_cov_json(r#"{"type":"other","data":[]}"#).is_err());
+    }
+
+    #[test]
+    fn unions_same_file_across_reports() {
+        // Two reports cover overlapping lines of the same file; the merge must
+        // union the line numbers, not max the counts or double-count the overlap.
+        let first = parse_lcov("SF:src/lib.rs\nDA:1,1\nDA:2,0\nDA:3,1\nend_of_record\n").unwrap();
+        let second = parse_lcov("SF:src/lib.rs\nDA:3,0\nDA:4,1\nDA:5,1\nend_of_record\n").unwrap();
+        let summary = summarize(&[first, second]);
+        assert_eq!(summary.files, 1);
+        // Lines 1, 3, 4, 5 covered across 5 distinct lines (line 2 never hit).
+        assert_eq!((summary.lines_covered, summary.lines_total), (4, 5));
+    }
+
+    #[test]
+    fn summary_only_totals_do_not_inflate_per_file_reports() {
+        // A per-file LCOV report plus a summary-only llvm-cov report: the
+        // `<totals>` fallback must not add on top of the per-file lines.
+        let per_file = parse_lcov("SF:src/a.rs\nDA:1,1\nDA:2,1\nend_of_record\n").unwrap();
+        let summary_only = parse_llvm_cov_json(
+            r#"{"type":"llvm.coverage.json.export","data":[{"totals":{"lines":{"count":100,"covered":100}}}]}"#,
+        )
+        .unwrap();
+        let summary = summarize(&[per_file, summary_only]);
+        assert_eq!(summary.files, 1);
+        assert_eq!((summary.lines_covered, summary.lines_total), (2, 2));
     }
 }

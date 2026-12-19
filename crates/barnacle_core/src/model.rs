@@ -1,6 +1,8 @@
 //! Data model shared by the parsers, the report renderer, and the JSON
 //! summary that each CI job emits.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Bumped when [`JobSummary`] changes incompatibly. Summaries embedded in
@@ -163,10 +165,45 @@ impl CoverageFormat {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileCoverage {
     pub path: String,
-    pub lines_covered: u64,
-    pub lines_total: u64,
+    pub lines: LineCoverage,
     pub branches_covered: u64,
     pub branches_total: u64,
+}
+
+/// Line coverage for one file. `Detailed` keeps per-line hit counts, so reports
+/// covering overlapping lines of the same file union correctly. `Counts` holds
+/// aggregate totals from formats that report no line numbers (cargo llvm-cov
+/// JSON, LCOV `LF`/`LH` summaries, and `<totals>` fallbacks); without line
+/// numbers those can only be merged by taking the larger side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LineCoverage {
+    Detailed(BTreeMap<u64, u64>),
+    Counts { covered: u64, total: u64 },
+}
+
+impl Default for LineCoverage {
+    fn default() -> Self {
+        Self::Counts {
+            covered: 0,
+            total: 0,
+        }
+    }
+}
+
+impl LineCoverage {
+    pub fn covered(&self) -> u64 {
+        match self {
+            Self::Detailed(lines) => lines.values().filter(|&&hits| hits > 0).count() as u64,
+            Self::Counts { covered, .. } => *covered,
+        }
+    }
+
+    pub fn total(&self) -> u64 {
+        match self {
+            Self::Detailed(lines) => lines.len() as u64,
+            Self::Counts { total, .. } => *total,
+        }
+    }
 }
 
 /// Parsed coverage report, normalized to per-file totals.

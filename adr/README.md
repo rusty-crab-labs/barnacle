@@ -7,3 +7,4 @@ Significant architectural decisions are recorded here using the
 ## ADRs
 
 - [0001](./0001-stateless-pr-comment-aggregation.md) - Stateless pull request comment aggregation and core boundary
+- [0002](./0002-coverage-merge-granularity.md) - Coverage merge granularity
