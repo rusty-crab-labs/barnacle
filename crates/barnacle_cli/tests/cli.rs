@@ -819,6 +819,192 @@ fn analyze_names_the_file_that_failed_to_read_or_parse() {
     let _ = fs::remove_dir_all(dir);
 }
 
+fn write_summary_file(dir: &Path) -> PathBuf {
+    let path = dir.join("summary.json");
+    let job = JobSummary {
+        head_sha: Some("abc1234def".to_owned()),
+        ..JobSummary::new("Rust tests", "rust")
+    };
+    fs::write(&path, serde_json::to_string(&job).unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn render_and_refresh_reject_unusable_summary_inputs() {
+    let dir = temp_dir("render-errors");
+    let summary = write_summary_file(&dir);
+    let not_utf8 = dir.join("not-utf8.json");
+    let invalid = dir.join("invalid.json");
+    fs::write(&not_utf8, [0xff, 0xfe]).unwrap();
+    fs::write(&invalid, "{}").unwrap();
+    let summary = summary.to_str().unwrap();
+    let missing = dir.join("missing.md");
+
+    let cases: [(&[&str], &str); 6] = [
+        (&["render", "--summary", ""], "no summary files matched"),
+        // A pattern matching only a directory counts as matching nothing.
+        (
+            &["render", "--summary", dir.to_str().unwrap()],
+            "matched no files",
+        ),
+        (
+            &["render", "--summary", not_utf8.to_str().unwrap()],
+            "failed to read summary",
+        ),
+        (
+            &["render", "--summary", invalid.to_str().unwrap()],
+            "invalid JobSummary JSON",
+        ),
+        (
+            &[
+                "render",
+                "--summary",
+                summary,
+                "--existing",
+                missing.to_str().unwrap(),
+            ],
+            "failed to read",
+        ),
+        (
+            &[
+                "refresh",
+                "--summary",
+                "# only a comment",
+                "--repo",
+                "o/r",
+                "--run-id",
+                "1",
+                "--github-token",
+                "t",
+            ],
+            "no summary files matched",
+        ),
+    ];
+    for (args, expected) in cases {
+        let argv = std::iter::once("barnacle").chain(args.iter().copied());
+        let err = run_from_args(argv).unwrap_err();
+        assert!(err.to_string().contains(expected), "{args:?}: {err:#}");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn expand_patterns_reports_unreadable_directories() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("glob-unreadable");
+    let locked = dir.join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root ignores directory permissions; only assert where they apply.
+    if fs::read_dir(&locked).is_err() {
+        let pattern = format!("{}/*.json", locked.display());
+        let err = run_from_args(["barnacle", "render", "--summary", &pattern]).unwrap_err();
+        assert!(err.to_string().contains("attempting to read"), "{err:#}");
+    }
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn render_links_the_env_repo_and_writes_the_step_summary() {
+    let dir = temp_dir("render-env");
+    let summary = write_summary_file(&dir);
+    let step = dir.join("step.md");
+
+    let output = barnacle_cmd()
+        .args([
+            "render",
+            "--step-summary",
+            "--summary",
+            summary.to_str().unwrap(),
+        ])
+        .env("GITHUB_SERVER_URL", "https://ghe.example/")
+        .env("GITHUB_REPOSITORY", "o/r")
+        .env("GITHUB_STEP_SUMMARY", &step)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("(https://ghe.example/o/r/commit/abc1234def)"),
+        "{stdout}"
+    );
+    assert!(
+        fs::read_to_string(&step)
+            .unwrap()
+            .contains("Barnacle CI Summary")
+    );
+
+    // No repo in the env: no commit link, and no step summary to append to.
+    let output = barnacle_cmd()
+        .args([
+            "render",
+            "--step-summary",
+            "--summary",
+            summary.to_str().unwrap(),
+        ])
+        .env_remove("GITHUB_REPOSITORY")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("Commit: `abc1234`") && !stdout.contains("/commit/"),
+        "{stdout}"
+    );
+
+    // A step summary path that cannot be opened for append is an error.
+    let output = barnacle_cmd()
+        .args([
+            "render",
+            "--step-summary",
+            "--summary",
+            summary.to_str().unwrap(),
+        ])
+        .env("GITHUB_STEP_SUMMARY", &dir)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("failed to open GITHUB_STEP_SUMMARY"),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn run_warns_when_a_pr_lacks_repo_or_token_and_skips_without_a_pr() {
+    let dir = temp_dir("run-no-token");
+    let run = |extra: &[&str]| {
+        barnacle_cmd()
+            .current_dir(&dir)
+            .args(["run", "--job-timing", "false", "--step-summary", "false"])
+            .args(["--out", "summary.json"])
+            .args(extra)
+            .env_remove("GITHUB_REPOSITORY")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_EVENT_PATH")
+            .env_remove("GITHUB_REF")
+            .output()
+            .unwrap()
+    };
+
+    let with_pr = run(&["--pr", "5"]);
+    assert!(with_pr.status.success());
+    let stderr = String::from_utf8(with_pr.stderr).unwrap();
+    assert!(stderr.contains("PR detected, but"), "{stderr}");
+
+    let without_pr = run(&[]);
+    assert!(without_pr.status.success());
+    assert!(String::from_utf8(without_pr.stderr).unwrap().is_empty());
+    // `--out` with a bare file name resolves against the working directory.
+    assert!(dir.join("summary.json").is_file());
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String, String) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];

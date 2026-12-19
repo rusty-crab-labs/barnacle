@@ -824,4 +824,61 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn refresh_files_names_unreadable_invalid_and_unwritable_summaries() {
+        let dir = std::env::temp_dir().join(format!(
+            "barnacle-refresh-errors-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let payload = r#"{"jobs":[{
+            "name": "Test and coverage", "status": "completed",
+            "started_at": "2026-12-16T00:00:02Z",
+            "completed_at": "2026-12-16T00:00:52Z", "steps": []
+        }]}"#;
+
+        let not_utf8 = dir.join("not-utf8.json");
+        std::fs::write(&not_utf8, [0xff, 0xfe]).unwrap();
+        let err = refresh_files(&[not_utf8], payload).unwrap_err();
+        assert!(
+            err.to_string().contains("failed to read summary"),
+            "{err:#}"
+        );
+
+        let invalid = dir.join("invalid.json");
+        std::fs::write(&invalid, "{}").unwrap();
+        let err = refresh_files(&[invalid], payload).unwrap_err();
+        assert!(
+            err.to_string().contains("invalid JobSummary JSON"),
+            "{err:#}"
+        );
+
+        let read_only = dir.join("read-only.json");
+        let mut truncated = JobSummary::new("Test and coverage", "rust");
+        truncated.job = Some(JobTiming {
+            name: "Test and coverage".to_owned(),
+            ..Default::default()
+        });
+        std::fs::write(&read_only, serde_json::to_string(&truncated).unwrap()).unwrap();
+        let mut perms = std::fs::metadata(&read_only).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&read_only, perms).unwrap();
+        // Root ignores the read-only bit, so the write succeeds there.
+        let writable = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&read_only)
+            .is_ok();
+        let result = refresh_files(&[read_only], payload);
+        assert!(
+            writable || result.is_err_and(|e| e.to_string().contains("failed to write summary")),
+            "write to a read-only summary must fail"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
