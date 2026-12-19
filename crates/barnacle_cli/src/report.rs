@@ -75,7 +75,11 @@ pub struct TotalsRow {
     pub job_count: usize,
     pub tests: Option<String>,
     pub coverage: Option<String>,
-    pub duration: Option<String>,
+    /// Sum of job durations: machine time, not elapsed time.
+    pub compute: Option<String>,
+    /// Earliest job start to latest job end. Absent when any timed job has
+    /// no recorded start (older summaries).
+    pub wall: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +123,9 @@ impl SummaryView {
 
         let mut sum_duration_ms = 0u64;
         let mut any_duration = false;
+        // (earliest start, latest end) across timed jobs; None once any
+        // timed job lacks a start, since the span would then be a guess.
+        let mut span: Option<Option<(u64, u64)>> = None;
 
         let mut failures = Vec::new();
         let mut flaky = Vec::new();
@@ -161,6 +168,11 @@ impl SummaryView {
                 Some(j) if j.duration_ms > 0 => {
                     any_duration = true;
                     sum_duration_ms += j.duration_ms;
+                    span = Some(span.unwrap_or(Some((u64::MAX, 0))).and_then(|(lo, hi)| {
+                        let start = j.started_at_ms?;
+                        let end = start.saturating_add(j.duration_ms);
+                        Some((lo.min(start), hi.max(end)))
+                    }));
                     format_duration(j.duration_ms)
                 }
                 _ => match &job.tests {
@@ -226,7 +238,8 @@ impl SummaryView {
             tests: any_tests
                 .then(|| format_tests_summary(sum_passed, sum_failed, sum_skipped, sum_flaky)),
             coverage: any_cov.then(|| format_coverage(cov_hit, cov_all)),
-            duration: any_duration.then(|| format_duration(sum_duration_ms)),
+            compute: any_duration.then(|| format_duration(sum_duration_ms)),
+            wall: span.flatten().map(|(lo, hi)| format_duration(hi - lo)),
         });
 
         let omitted_failures = sum_failed.saturating_sub(failures.len() as u64);
@@ -290,10 +303,13 @@ impl SummaryView {
                     .coverage
                     .as_deref()
                     .map_or_else(|| "-".to_owned(), bold),
-                totals
-                    .duration
-                    .as_deref()
-                    .map_or_else(|| "-".to_owned(), bold),
+                match (&totals.wall, &totals.compute) {
+                    (Some(wall), Some(compute)) => {
+                        format!("{} wall, {compute} compute", bold(wall))
+                    }
+                    (None, Some(compute)) => format!("{} compute", bold(compute)),
+                    _ => "-".to_owned(),
+                },
                 "-".to_owned(),
             ]);
         }
@@ -624,6 +640,7 @@ mod tests {
             name: format!("test-{flag}"),
             complete: true,
             duration_ms: 65_000,
+            started_at_ms: None,
             queue_ms: 2_000,
             slowest_steps: vec![StepTiming {
                 name: "Run tests".to_owned(),
@@ -665,7 +682,31 @@ mod tests {
         let totals = view.totals.as_ref().unwrap();
         assert_eq!(totals.job_count, 2);
         assert_eq!(totals.coverage.as_deref(), Some("90.0% (180/200)"));
-        assert_eq!(totals.duration.as_deref(), Some("2m 10s"));
+        assert_eq!(totals.compute.as_deref(), Some("2m 10s"));
+        assert_eq!(totals.wall, None, "fixtures record no job start");
+    }
+
+    #[test]
+    fn totals_report_wall_clock_span_beside_summed_compute() {
+        let timed = |flag: &str, start: Option<u64>| {
+            let mut job = sample_job(flag, "abc1234", false);
+            let timing = job.job.as_mut().unwrap();
+            timing.started_at_ms = start;
+            timing.duration_ms = 60_000;
+            job
+        };
+        // Two parallel jobs overlapping by 30s: 2m of compute in 1m 30s.
+        let jobs = [timed("rust", Some(1_000)), timed("ui", Some(31_000))];
+        let view = SummaryView::build(&jobs, None);
+        let totals = view.totals.as_ref().unwrap();
+        assert_eq!(totals.compute.as_deref(), Some("2m 00s"));
+        assert_eq!(totals.wall.as_deref(), Some("1m 30s"));
+        assert!(render_markdown(&jobs, None).contains("| **1m 30s** wall, 2m 00s compute |"));
+
+        let jobs = [timed("rust", Some(1_000)), timed("ui", None)];
+        let view = SummaryView::build(&jobs, None);
+        assert_eq!(view.totals.as_ref().unwrap().wall, None);
+        assert!(render_markdown(&jobs, None).contains("| **2m 00s** compute |"));
     }
 
     #[test]

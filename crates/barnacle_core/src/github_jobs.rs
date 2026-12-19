@@ -204,6 +204,7 @@ fn build_timing(
         name: job.name.clone(),
         complete: completed.is_some(),
         duration_ms,
+        started_at_ms: started.and_then(|s| u64::try_from(s.as_millisecond()).ok()),
         queue_ms,
         slowest_steps: step_timings,
         cache_status,
@@ -321,6 +322,7 @@ mod tests {
         );
         assert_eq!(timing.queue_ms, 4_000);
         assert_eq!(timing.duration_ms, 70_000);
+        assert_eq!(timing.started_at_ms, Some(1_797_292_804_000));
         assert!(!timing.complete, "in-progress job timing is a lower bound");
         assert_eq!(timing.cache_restore_ms, 3_000);
         assert_eq!(timing.cache_save_ms, 0);

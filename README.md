@@ -100,6 +100,19 @@ instantiation of a line, beyond the `DA` records it writes. A difference of a
 percent or two between the PR comment and the llvm-cov summary comes from
 that counting difference, not from a parsing bug.
 
+## Reading the duration column
+
+A job's duration runs from its start until barnacle looked. A job that
+analyzes itself has not finished yet, so its duration is a lower bound until
+`refresh` rewrites it.
+
+The Total row shows two numbers. **wall** is the elapsed time from the
+earliest job start to the latest job end, so parallel jobs count once and a
+job re-run later stretches it. **compute** is the sum of every job's duration:
+the machine time the pull request used, which is larger than the wall time
+whenever jobs run in parallel. Summaries written before barnacle recorded job
+start times have no wall time, and the row then shows only compute.
+
 ## Reading the cache column
 
 The numbers are trustworthy when their semantics are known:

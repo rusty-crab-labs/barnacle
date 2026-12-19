@@ -260,6 +260,11 @@ pub struct JobTiming {
     pub name: String,
     /// Wall-clock time from job start until the report was generated.
     pub duration_ms: u64,
+    /// Job start as Unix epoch milliseconds. With `duration_ms` it places
+    /// the job on a timeline, so a rollup can compute elapsed wall-clock
+    /// time across jobs that ran in parallel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
     pub queue_ms: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slowest_steps: Vec<StepTiming>,
@@ -484,6 +489,7 @@ mod tests {
         job.job = Some(JobTiming {
             name: "rust".to_owned(),
             duration_ms: 100,
+            started_at_ms: None,
             queue_ms: 0,
             slowest_steps: vec![StepTiming {
                 name: "step".to_owned(),
