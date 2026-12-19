@@ -383,7 +383,7 @@ fn normalize_path(path: &str) -> String {
 }
 
 /// Merge `incoming` into the entry for its path. Line coverage unions when both
-/// sides carry line numbers; otherwise, and for branches, the larger side wins
+/// sides have line numbers; otherwise, and for branches, the larger side wins
 /// (an exact union is impossible without per-line or per-branch identity).
 fn merge_file(map: &mut BTreeMap<String, FileCoverage>, incoming: FileCoverage) {
     match map.get_mut(&incoming.path) {
@@ -595,7 +595,7 @@ end_of_record
 
     #[test]
     fn count_only_reports_merge_by_the_larger_side() {
-        // llvm-cov JSON carries no line numbers, so a same-file merge with it
+        // llvm-cov JSON has no line numbers, so a same-file merge with it
         // cannot union and keeps the larger covered and total counts.
         let llvm = |covered: u64, count: u64| {
             parse_llvm_cov_json(&format!(

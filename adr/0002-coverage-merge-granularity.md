@@ -17,11 +17,11 @@ different lines) and, when a summary-only report is mixed with a per-file report
 double-counts.
 
 The three coverage formats differ in what they expose. LCOV (`DA`) and Cobertura
-carry per-line hit data; cargo llvm-cov `--json` reports only per-file summary
+include per-line hit data; cargo llvm-cov `--json` reports only per-file summary
 counts with no line numbers. A true union is possible only where line numbers
 exist.
 
-The embedded PR-comment state stores per-job aggregate counts. Carrying per-line
+The embedded PR-comment state stores per-job aggregate counts. Keeping per-line
 data across jobs would scale with the number of lines in the codebase, not the
 number of files, so it cannot fit under GitHub's 65 KB comment limit on a large
 repository.
@@ -47,7 +47,7 @@ union of the same file is a control-plane capability, not a stateless-comment on
 
 - Within one invocation, coverage of the same file from multiple reports unions
   correctly, fixing both the under-count and the summary-only double-count.
-- `barnacle_core` carries transient per-line maps during a merge; this never
+- `barnacle_core` keeps transient per-line maps during a merge; this never
   reaches the stored `CoverageSummary`, so PR comment state stays small.
 - cargo llvm-cov JSON cannot be unioned (it reports no line numbers); two such
   reports of the same file still merge by the larger side.

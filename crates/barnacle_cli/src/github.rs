@@ -208,7 +208,7 @@ enum CommentMethod {
     Patch,
 }
 
-/// True when the error chain carries a 403/404 from the GitHub API. For a
+/// True when the error chain contains a 403/404 from the GitHub API. For a
 /// comment write that means a missing `pull-requests: write`; for the jobs API
 /// it means a missing `actions: read`.
 pub(crate) fn is_forbidden(err: &anyhow::Error) -> bool {
@@ -244,7 +244,7 @@ fn pr_from_event_json(contents: &str) -> Option<u64> {
     val.pointer("/pull_request/number")
         .and_then(serde_json::Value::as_u64)
         .or_else(|| {
-            // `issue_comment` events on a PR carry `issue.pull_request` + `issue.number`.
+            // `issue_comment` events on a PR include `issue.pull_request` + `issue.number`.
             val.pointer("/issue/pull_request")?;
             val.pointer("/issue/number")
                 .and_then(serde_json::Value::as_u64)

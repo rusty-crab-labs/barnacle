@@ -142,7 +142,7 @@ runs:
         if [ "${version}" = "latest" ]; then
           # The latest alias and floating refs both race the asset uploads that
           # follow a release: for a minute after publishing, a tag points at a
-          # release without binaries. Resolve to the newest release that carries
+          # release without binaries. Resolve to the newest release that includes
           # the archive; a floating ref stays in its series so @v0 never jumps
           # to a v1 release.
           jq_filter="select(.assets[].name == \"${archive}\")"
@@ -152,7 +152,7 @@ runs:
           version="$(gh api "repos/${repo}/releases?per_page=100" \
             --jq "[.[] | ${jq_filter}][0].tag_name" || true)"
           if [ -z "${version}" ] || [ "${version}" = "null" ]; then
-            echo "::error::No ${resolve:-matching} release of ${repo} carries ${archive}."
+            echo "::error::No ${resolve:-matching} release of ${repo} includes ${archive}."
             exit 1
           fi
         fi
