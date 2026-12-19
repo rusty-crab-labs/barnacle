@@ -594,6 +594,28 @@ end_of_record
     }
 
     #[test]
+    fn count_only_reports_merge_by_the_larger_side() {
+        // llvm-cov JSON carries no line numbers, so a same-file merge with it
+        // cannot union and keeps the larger covered and total counts.
+        let llvm = |covered: u64, count: u64| {
+            parse_llvm_cov_json(&format!(
+                r#"{{"data":[{{"files":[{{"filename":"src/a.rs","summary":{{"lines":{{"count":{count},"covered":{covered}}}}}}}]}}]}}"#
+            ))
+            .unwrap()
+        };
+        let detailed = parse_lcov("SF:src/a.rs\nDA:1,1\nDA:2,1\nDA:3,1\nend_of_record\n").unwrap();
+
+        let both_counts = summarize(&[llvm(2, 4), llvm(3, 5)]);
+        assert_eq!((both_counts.lines_covered, both_counts.lines_total), (3, 5));
+
+        let mixed = summarize(&[detailed, llvm(1, 4)]);
+        assert_eq!((mixed.lines_covered, mixed.lines_total), (3, 4));
+
+        let empty = parse_llvm_cov_json(r#"{"data":[{}]}"#).unwrap();
+        assert!(empty.files.is_empty());
+    }
+
+    #[test]
     fn summary_only_totals_do_not_inflate_per_file_reports() {
         // A per-file LCOV report plus a summary-only llvm-cov report: the
         // `<totals>` fallback must not add on top of the per-file lines.
