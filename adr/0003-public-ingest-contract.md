@@ -26,8 +26,9 @@ also need to see exactly which data leaves their CI.
   and fails when the committed code is stale; `just proto-gen` rewrites it.
 - `buf lint` and `buf breaking` (`FILE` rules, against `main`) run in CI. A
   breaking change creates `barnacle.ingest.v2` instead of editing `v1`.
-- The request does not repeat what the OIDC token already proves (repository,
-  run ID and attempt, commit, ref, workflow); it contains the job's results.
+- The request does not repeat what the signed OIDC token already provides
+  (repository, run ID and attempt, commit, ref, workflow); it contains the
+  job's results.
   Every test case is sent, without failure messages, which can contain
   secrets or personal data. Coverage is sent as per-flag totals.
 - `barnacle_proto` does not depend on `barnacle_core`; the CLI converts
