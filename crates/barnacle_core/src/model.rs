@@ -30,8 +30,9 @@ pub struct TestCase {
     pub name: String,
     pub status: TestStatus,
     pub duration_ms: u64,
-    /// Passed only after one or more retries within the same run.
-    pub flaky: bool,
+    /// Attempts before the one that decided `status`, 0 when the first
+    /// attempt did.
+    pub retries: u32,
     pub message: Option<String>,
 }
 
@@ -42,9 +43,14 @@ impl TestCase {
             name: name.into(),
             status,
             duration_ms: 0,
-            flaky: false,
+            retries: 0,
             message: None,
         }
+    }
+
+    /// Passed only after one or more retries within the same run.
+    pub fn is_flaky(&self) -> bool {
+        self.retries > 0 && self.status == TestStatus::Passed
     }
 }
 
@@ -112,7 +118,7 @@ impl TestSummary {
                 TestStatus::Failed => summary.failed += 1,
                 TestStatus::Skipped => summary.skipped += 1,
             }
-            if case.flaky {
+            if case.is_flaky() {
                 summary.flaky += 1;
             }
         }
@@ -124,7 +130,7 @@ impl TestSummary {
             .collect();
         summary.flaky_tests = cases
             .iter()
-            .filter(|c| c.flaky)
+            .filter(|c| c.is_flaky())
             .take(MAX_LISTED_TESTS)
             .map(TestRef::from)
             .collect();
@@ -405,7 +411,7 @@ mod tests {
     #[test]
     fn summary_counts_and_orders_slowest() {
         let mut flaky = case("flaky", TestStatus::Passed, 5);
-        flaky.flaky = true;
+        flaky.retries = 1;
         let cases = vec![
             case("a", TestStatus::Passed, 10),
             case("b", TestStatus::Failed, 30),

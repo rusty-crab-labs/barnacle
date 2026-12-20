@@ -616,7 +616,7 @@ mod tests {
         ok.duration_ms = 120;
         let mut flaky = TestCase::new("suite", "flaky_retry", TestStatus::Passed);
         flaky.duration_ms = 350;
-        flaky.flaky = true;
+        flaky.retries = 1;
         let mut skipped = TestCase::new("suite", "ignored", TestStatus::Skipped);
         skipped.duration_ms = 0;
 

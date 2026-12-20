@@ -48,7 +48,6 @@ fn parse_case(node: Node, suite: &str) -> TestCase {
     let mut case = TestCase::new(suite, name, TestStatus::Passed);
     case.duration_ms = node.attribute("time").map(parse_seconds).unwrap_or(0);
 
-    let mut retried = false;
     for child in node.children().filter(Node::is_element) {
         match child.tag_name().name() {
             "failure" | "error" => {
@@ -56,13 +55,12 @@ fn parse_case(node: Node, suite: &str) -> TestCase {
                 case.message = case.message.or_else(|| failure_message(child));
             }
             "skipped" if case.status != TestStatus::Failed => case.status = TestStatus::Skipped,
-            // Surefire and nextest record failed attempts of a test that
-            // eventually passed as flaky*; rerun* means every attempt failed.
-            "flakyFailure" | "flakyError" => retried = true,
+            // Surefire and nextest record each earlier failed attempt: as
+            // flaky* when the test eventually passed, rerun* when it did not.
+            "flakyFailure" | "flakyError" | "rerunFailure" | "rerunError" => case.retries += 1,
             _ => {}
         }
     }
-    case.flaky = retried && case.status == TestStatus::Passed;
     case
 }
 
@@ -115,9 +113,30 @@ mod tests {
             cases[1].message.as_deref(),
             Some("thread 'junit::tests::breaks' panicked at src/junit.rs:1:1")
         );
-        assert!(cases[2].flaky);
+        assert_eq!(cases[2].retries, 1);
+        assert!(cases[2].is_flaky());
         assert_eq!(cases[2].status, TestStatus::Passed);
         assert_eq!(cases[3].status, TestStatus::Skipped);
+    }
+
+    #[test]
+    fn counts_retries_of_failed_tests() {
+        let xml = r#"<testsuite name="surefire">
+  <testcase classname="api.ClientTest" name="times_out" time="3">
+    <failure message="timed out"/>
+    <rerunFailure message="timed out"/>
+    <rerunError message="connection reset"/>
+  </testcase>
+  <testcase classname="api.ClientTest" name="passes_third_time" time="1">
+    <flakyError message="connection reset"/>
+    <flakyFailure message="timed out"/>
+  </testcase>
+</testsuite>"#;
+        let cases = parse(xml).unwrap();
+        assert_eq!(cases[0].retries, 2);
+        assert!(!cases[0].is_flaky());
+        assert_eq!(cases[1].retries, 2);
+        assert!(cases[1].is_flaky());
     }
 
     #[test]
