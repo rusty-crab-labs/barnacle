@@ -126,6 +126,20 @@ impl SummaryView {
         // (earliest start, latest end) across timed jobs; None once any
         // timed job lacks a start, since the span would then be a guess.
         let mut span: Option<Option<(u64, u64)>> = None;
+        // A job kept from an earlier attempt of the same run (a rerun, or a
+        // comment update that lost a race) would stretch the span across
+        // both attempts, so only the newest attempt of each run counts.
+        let mut newest_attempt: BTreeMap<u64, u32> = BTreeMap::new();
+        for job in jobs {
+            if let (Some(run), Some(attempt)) = (job.run_id, job.run_attempt) {
+                let newest = newest_attempt.entry(run).or_insert(attempt);
+                *newest = (*newest).max(attempt);
+            }
+        }
+        let is_stale = |job: &JobSummary| match (job.run_id, job.run_attempt) {
+            (Some(run), Some(attempt)) => newest_attempt.get(&run).is_some_and(|&n| attempt < n),
+            _ => false,
+        };
 
         let mut failures = Vec::new();
         let mut flaky = Vec::new();
@@ -168,11 +182,13 @@ impl SummaryView {
                 Some(j) if j.duration_ms > 0 => {
                     any_duration = true;
                     sum_duration_ms += j.duration_ms;
-                    span = Some(span.unwrap_or(Some((u64::MAX, 0))).and_then(|(lo, hi)| {
-                        let start = j.started_at_ms?;
-                        let end = start.saturating_add(j.duration_ms);
-                        Some((lo.min(start), hi.max(end)))
-                    }));
+                    if !is_stale(job) {
+                        span = Some(span.unwrap_or(Some((u64::MAX, 0))).and_then(|(lo, hi)| {
+                            let start = j.started_at_ms?;
+                            let end = start.saturating_add(j.duration_ms);
+                            Some((lo.min(start), hi.max(end)))
+                        }));
+                    }
                     format_duration(j.duration_ms)
                 }
                 _ => match &job.tests {
@@ -707,6 +723,35 @@ mod tests {
         let view = SummaryView::build(&jobs, None);
         assert_eq!(view.totals.as_ref().unwrap().wall, None);
         assert!(render_markdown(&jobs, None).contains("| **2m 00s** compute |"));
+    }
+
+    #[test]
+    fn wall_clock_span_ignores_jobs_from_older_attempts() {
+        let timed = |flag: &str, attempt: u32, start: u64| {
+            let mut job = sample_job(flag, "abc1234", false);
+            job.run_id = Some(7);
+            job.run_attempt = Some(attempt);
+            let timing = job.job.as_mut().unwrap();
+            timing.started_at_ms = Some(start);
+            timing.duration_ms = 30_000;
+            job
+        };
+        // A stale attempt-1 job five minutes earlier must not stretch the span.
+        let jobs = [
+            timed("coverage", 1, 0),
+            timed("rust", 2, 300_000),
+            timed("ui", 2, 310_000),
+        ];
+        let totals = SummaryView::build(&jobs, None).totals.unwrap();
+        assert_eq!(totals.wall.as_deref(), Some("40.0s"));
+        assert_eq!(totals.compute.as_deref(), Some("1m 30s"));
+
+        // Jobs from other workflow runs still count toward the span.
+        let mut other_run = timed("go", 1, 250_000);
+        other_run.run_id = Some(8);
+        let jobs = [timed("rust", 2, 300_000), other_run];
+        let totals = SummaryView::build(&jobs, None).totals.unwrap();
+        assert_eq!(totals.wall.as_deref(), Some("1m 20s"));
     }
 
     #[test]
