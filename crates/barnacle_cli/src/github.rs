@@ -361,6 +361,27 @@ mod tests {
     }
 
     #[test]
+    fn verify_gives_up_after_its_rounds() {
+        let mock = MockComments::start(&[]);
+        mock.clobber_after_every_patch(&[job("ubuntu", 1)]);
+        mock.client()
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap();
+        assert_eq!(mock.patches(), 1 + VERIFY_ROUNDS);
+    }
+
+    #[test]
+    fn verify_stops_when_the_rewrite_is_forbidden() {
+        let mock = MockComments::start(&[]);
+        mock.clobber_after_every_patch(&[job("ubuntu", 1)]);
+        mock.forbid_after_patches(1);
+        mock.client()
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap();
+        assert_eq!(mock.patches(), 1);
+    }
+
+    #[test]
     fn verify_writes_once_when_results_are_kept() {
         let mock = MockComments::start(&[job("ubuntu", 1)]);
         mock.client()
@@ -453,6 +474,8 @@ mod tests {
         body: String,
         patches: usize,
         clobber: Option<String>,
+        clobber_always: bool,
+        forbid_after: Option<usize>,
     }
 
     impl MockComments {
@@ -479,6 +502,17 @@ mod tests {
         /// The next comment read after this job's write returns `jobs`.
         fn clobber_after_patch(&self, jobs: &[JobSummary]) {
             self.state.lock().unwrap().clobber = Some(render_sticky_comment(jobs, None));
+        }
+
+        /// Every comment read after a write returns `jobs`.
+        fn clobber_after_every_patch(&self, jobs: &[JobSummary]) {
+            self.clobber_after_patch(jobs);
+            self.state.lock().unwrap().clobber_always = true;
+        }
+
+        /// Writes after the first `count` get HTTP 403.
+        fn forbid_after_patches(&self, count: usize) {
+            self.state.lock().unwrap().forbid_after = Some(count);
         }
 
         fn patches(&self) -> usize {
@@ -515,14 +549,29 @@ mod tests {
         reader.read_exact(&mut body).unwrap();
 
         let mut st = state.lock().unwrap();
+        let forbidden = request_line.starts_with("PATCH")
+            && st.forbid_after.is_some_and(|limit| st.patches >= limit);
+        if forbidden {
+            drop(st);
+            let mut stream = reader.into_inner();
+            write!(
+                stream,
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            return;
+        }
         if request_line.starts_with("PATCH") {
             let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
             st.body = sent["body"].as_str().unwrap().to_owned();
             st.patches += 1;
         } else if st.patches > 0
-            && let Some(clobbered) = st.clobber.take()
+            && let Some(clobbered) = st.clobber.clone()
         {
             st.body = clobbered;
+            if !st.clobber_always {
+                st.clobber = None;
+            }
         }
         let comment = serde_json::json!({ "id": 1, "body": st.body, "html_url": "https://x/1" });
         let reply = if request_line.starts_with("PATCH") {
