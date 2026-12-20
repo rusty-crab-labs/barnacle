@@ -279,7 +279,7 @@ impl SummaryView {
         doc.push(Block::HtmlComment(SUMMARY_MARKER.to_owned()));
         doc.push(Block::Heading {
             level: 2,
-            text: "Barnacle CI Summary".to_owned(),
+            text: "Barnacle CI".to_owned(),
         });
 
         if let Some(meta) = self.meta_paragraph() {

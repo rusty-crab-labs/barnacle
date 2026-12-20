@@ -1,4 +1,4 @@
-# Barnacle
+# Barnacle CI
 
 [![Quality](https://img.shields.io/github/actions/workflow/status/rusty-crab-labs/barnacle/ci-quality.yml?branch=main&style=flat-square&label=Quality)](https://github.com/rusty-crab-labs/barnacle/actions/workflows/ci-quality.yml)
 [![Rust](https://img.shields.io/github/actions/workflow/status/rusty-crab-labs/barnacle/ci-rust.yml?branch=main&style=flat-square&label=Rust)](https://github.com/rusty-crab-labs/barnacle/actions/workflows/ci-rust.yml)

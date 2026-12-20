@@ -938,7 +938,7 @@ fn render_links_the_env_repo_and_writes_the_step_summary() {
     assert!(
         fs::read_to_string(&step)
             .unwrap()
-            .contains("Barnacle CI Summary")
+            .contains("## Barnacle CI\n")
     );
 
     // No repo in the env: no commit link, and no step summary to append to.
