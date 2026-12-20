@@ -90,6 +90,35 @@ every job that has completed gets its exact duration and save-step time,
 replacing the lower-bound snapshot an in-job analyze records
 to avoid concurrent comment edits.
 
+## Uploading results to Barnacle (optional)
+
+With `ingest: true`, each job also uploads its results to the hosted Barnacle
+API, which keeps 14 days of history for duration, coverage, and flaky-test
+baselines. It needs the Barnacle GitHub App installed on the repository owner
+and `id-token: write`, which lets the job authenticate with a GitHub Actions
+OIDC token instead of a stored secret:
+
+```yaml
+permissions:
+  id-token: write
+
+steps:
+  - name: Audit Rust CI
+    if: always()
+    uses: rusty-crab-labs/barnacle@v0
+    with:
+      junit: target/nextest/ci/junit.xml
+      ingest: true
+```
+
+The upload contains each test's suite, name, status, duration, and retry
+count, the coverage totals, and the job timing; never failure messages or
+source code (see [ADR-0003](./adr/0003-public-ingest-contract.md) and
+[ADR-0004](./adr/0004-ingest-client.md)). Ingest is off by default, is
+skipped for pull requests from forks (GitHub issues them no OIDC token), and
+never fails the job: failures and errors become warnings. The `barnacle ingest`
+subcommand does the same outside the Action.
+
 ## Reading the coverage column
 
 Barnacle counts the unique `DA` line records in an LCOV file, which is how

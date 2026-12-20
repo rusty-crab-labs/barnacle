@@ -57,6 +57,14 @@ inputs:
     description: Exit non-zero if a report glob matches zero files.
     required: false
     default: 'false'
+  ingest:
+    description: "Upload the results to the Barnacle API. Requires the 'id-token: write' permission and the Barnacle GitHub App; never fails the job."
+    required: false
+    default: 'false'
+  barnacle-api-url:
+    description: Barnacle API base URL (defaults to https://api.barnacleci.dev).
+    required: false
+    default: ''
   summary-out:
     description: Optional file path where the JobSummary JSON should be written.
     required: false
@@ -224,6 +232,8 @@ runs:
         INPUT_FAIL_ON_TEST_FAILURE: ${{ inputs.fail-on-test-failure }}
         INPUT_FAIL_ON_MISSING: ${{ inputs.fail-on-missing }}
         INPUT_SUMMARY_OUT: ${{ inputs.summary-out }}
+        INPUT_INGEST: ${{ inputs.ingest }}
+        INPUT_BARNACLE_API_URL: ${{ inputs.barnacle-api-url }}
       run: |
         set -euo pipefail
 
@@ -241,6 +251,8 @@ runs:
         [ -n "${INPUT_COMMENT:-}" ] && args+=(--comment "${INPUT_COMMENT}")
         [ -n "${INPUT_STEP_SUMMARY:-}" ] && args+=(--step-summary "${INPUT_STEP_SUMMARY}")
         [ "${INPUT_FAIL_ON_TEST_FAILURE:-false}" = "true" ] && args+=(--fail-on-test-failure)
+        [ "${INPUT_INGEST:-false}" = "true" ] && args+=(--ingest)
+        [ -n "${INPUT_BARNACLE_API_URL:-}" ] && args+=(--barnacle-api-url "${INPUT_BARNACLE_API_URL}")
 
         summary_out="${INPUT_SUMMARY_OUT:-}"
         if [ -z "${summary_out}" ]; then
