@@ -92,10 +92,12 @@ version = "0.1.11"
 dependencies = [
  "anyhow",
  "barnacle_core",
+ "barnacle_proto",
  "base64",
  "clap",
  "flate2",
  "glob",
+ "prost",
  "serde",
  "serde_json",
  "ureq",

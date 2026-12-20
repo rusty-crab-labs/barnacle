@@ -25,8 +25,9 @@ with the API URL as the audience (`https://api.barnacleci.dev`;
   gets `--ingest`. A standalone `barnacle ingest` subcommand takes the same
   report arguments as `analyze`, for workflows that do not use the Action.
   `run` uploads from the reports it already parsed instead of parsing twice.
-- `--api-url` (env `BARNACLE_API_URL`, default `https://api.barnacleci.dev`)
-  selects the control plane. The same value is the OIDC audience, so a token
+- `--barnacle-api-url` (env `BARNACLE_API_URL`, default
+  `https://api.barnacleci.dev`) selects the control plane (`--api-url` is
+  already the GitHub API URL). The same value is the OIDC audience, so a token
   for staging is rejected by production and the reverse.
 - The OIDC token comes from the runner: a `GET` to
   `ACTIONS_ID_TOKEN_REQUEST_URL` with `audience=<api url>` added, authorized

@@ -1,4 +1,5 @@
 pub mod github;
+pub mod ingest;
 pub mod markdown;
 pub mod report;
 
@@ -14,7 +15,7 @@ use barnacle_core::detect::{parse_coverage, parse_tests};
 use barnacle_core::github_jobs::{JobLookup, analyze_jobs_json, cache_status_from_inputs};
 use barnacle_core::junit;
 use barnacle_core::model::CacheStatus;
-use barnacle_core::model::{JobSummary, TestSummary};
+use barnacle_core::model::{JobSummary, TestCase, TestSummary};
 use clap::{Args, Parser, Subcommand};
 
 use crate::github::{GitHubClient, UpsertOutcome, detect_pr_number};
@@ -45,6 +46,8 @@ enum Command {
     Refresh(RefreshArgs),
     /// Analyze the current job, write step summary, and update the PR comment.
     Run(RunArgs),
+    /// Analyze the current job and upload the results to the Barnacle API.
+    Ingest(IngestCommandArgs),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -204,9 +207,36 @@ struct CommentArgs {
 }
 
 #[derive(Debug, Args)]
+struct IngestArgs {
+    /// Barnacle API base URL. Also the audience of the OIDC token.
+    #[arg(long, env = "BARNACLE_API_URL", default_value = ingest::DEFAULT_API_URL)]
+    barnacle_api_url: String,
+}
+
+#[derive(Debug, Args)]
+struct IngestCommandArgs {
+    #[command(flatten)]
+    analyze: AnalyzeArgs,
+
+    #[command(flatten)]
+    ingest: IngestArgs,
+
+    /// Pull request number override.
+    #[arg(long)]
+    pr: Option<u64>,
+}
+
+#[derive(Debug, Args)]
 struct RunArgs {
     #[command(flatten)]
     analyze: AnalyzeArgs,
+
+    /// Upload the results to the Barnacle API (needs `id-token: write`).
+    #[arg(long, default_value_t = false)]
+    ingest: bool,
+
+    #[command(flatten)]
+    ingest_args: IngestArgs,
 
     /// Pull request number override.
     #[arg(long)]
@@ -245,10 +275,27 @@ where
         Command::Comment(args) => cmd_comment(&args),
         Command::Refresh(args) => cmd_refresh(&args),
         Command::Run(args) => cmd_run(&args),
+        Command::Ingest(args) => {
+            cmd_ingest(&args);
+            Ok(())
+        }
     }
 }
 
-fn cmd_analyze(args: &AnalyzeArgs) -> Result<JobSummary> {
+/// A job's parsed results: the summary, plus every test case for ingest.
+struct Analysis {
+    summary: JobSummary,
+    cases: Vec<TestCase>,
+}
+
+fn cmd_analyze(args: &AnalyzeArgs) -> Result<Analysis> {
+    let analysis = analyze(args)?;
+    let json = serde_json::to_string_pretty(&analysis.summary)?;
+    write_output(args.out.as_deref(), &format!("{json}\n"))?;
+    Ok(analysis)
+}
+
+fn analyze(args: &AnalyzeArgs) -> Result<Analysis> {
     let env_job = non_empty_env("GITHUB_JOB");
     let flag = args
         .flag
@@ -339,9 +386,54 @@ fn cmd_analyze(args: &AnalyzeArgs) -> Result<JobSummary> {
         }
     }
 
-    let json = serde_json::to_string_pretty(&summary)?;
-    write_output(args.out.as_deref(), &format!("{json}\n"))?;
-    Ok(summary)
+    Ok(Analysis {
+        summary,
+        cases: all_cases,
+    })
+}
+
+fn cmd_ingest(args: &IngestCommandArgs) {
+    // Ingest never fails the job (ADR-0004), not even on unreadable reports.
+    match analyze(&args.analyze) {
+        Ok(analysis) => upload(&analysis, args.pr, &args.ingest),
+        Err(err) => warn(&format!("skipping ingest: {err:#}")),
+    }
+}
+
+/// Uploads the results; every failure is a warning.
+fn upload(analysis: &Analysis, pr: Option<u64>, args: &IngestArgs) {
+    let Some(source) = ingest::TokenSource::new(
+        non_empty_env("ACTIONS_ID_TOKEN_REQUEST_URL"),
+        non_empty_env("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
+    ) else {
+        eprintln!(
+            "barnacle: no OIDC token available (needs `id-token: write`; not issued to fork \
+             pull requests); skipping ingest"
+        );
+        return;
+    };
+    let event_path = non_empty_env("GITHUB_EVENT_PATH");
+    let github_ref = non_empty_env("GITHUB_REF");
+    let pr_number = detect_pr_number(pr, event_path.as_deref(), github_ref.as_deref());
+    let request = ingest::request(
+        &analysis.summary,
+        &analysis.cases,
+        pr_number,
+        non_empty_env("RUNNER_OS").as_deref(),
+    );
+    let client = ingest::Client::new(&args.barnacle_api_url);
+    match client
+        .id_token(&source)
+        .and_then(|token| client.upload(&token, &request))
+    {
+        Ok(response) => {
+            eprintln!("barnacle: uploaded results to {}", args.barnacle_api_url);
+            for line in ingest::describe(&response) {
+                eprintln!("barnacle: {line}");
+            }
+        }
+        Err(err) => warn(&format!("ingest failed: {err:#}")),
+    }
 }
 
 fn cmd_refresh(args: &RefreshArgs) -> Result<()> {
@@ -466,7 +558,11 @@ fn cmd_comment(args: &CommentArgs) -> Result<()> {
 }
 
 fn cmd_run(args: &RunArgs) -> Result<()> {
-    let summary = cmd_analyze(&args.analyze)?;
+    let analysis = cmd_analyze(&args.analyze)?;
+    if args.ingest {
+        upload(&analysis, args.pr, &args.ingest_args);
+    }
+    let summary = analysis.summary;
     let repo_url = args
         .analyze
         .repo

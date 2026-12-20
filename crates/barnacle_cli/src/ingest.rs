@@ -1,0 +1,414 @@
+//! Uploads a job's results to the Barnacle control plane (ADR-0004).
+
+use std::io::Write as _;
+
+use anyhow::{Context, Result, bail};
+use barnacle_core::model::{
+    CacheStatus, CoverageFormat, CoverageSummary, JobSummary, JobTiming, StepTiming, TestCase,
+    TestStatus,
+};
+use barnacle_proto::ingest::v1 as proto;
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use prost::Message;
+use serde::Deserialize;
+
+pub const DEFAULT_API_URL: &str = "https://api.barnacleci.dev";
+const CONTENT_TYPE: &str = "application/x-protobuf";
+const USER_AGENT: &str = concat!("barnacle/", env!("CARGO_PKG_VERSION"));
+
+/// Builds the request for one job from its summary and every parsed test case.
+pub fn request(
+    summary: &JobSummary,
+    cases: &[TestCase],
+    pr_number: Option<u64>,
+    runner_os: Option<&str>,
+) -> proto::IngestRequest {
+    proto::IngestRequest {
+        job_name: summary.job_name.clone(),
+        flag: summary.flag.clone(),
+        pr_number,
+        tests: cases.iter().map(test_case).collect(),
+        coverage: summary.coverage.as_ref().map(coverage),
+        job: summary
+            .job
+            .as_ref()
+            .map(|job| job_timing(job, runner_os.unwrap_or_default())),
+    }
+}
+
+fn test_case(case: &TestCase) -> proto::TestCase {
+    let status = match case.status {
+        TestStatus::Passed => proto::TestStatus::Passed,
+        TestStatus::Failed => proto::TestStatus::Failed,
+        TestStatus::Skipped => proto::TestStatus::Skipped,
+    };
+    proto::TestCase {
+        suite: case.suite.clone(),
+        name: case.name.clone(),
+        status: status.into(),
+        duration_ms: case.duration_ms,
+        retries: case.retries,
+    }
+}
+
+fn coverage(summary: &CoverageSummary) -> proto::Coverage {
+    proto::Coverage {
+        formats: summary
+            .formats
+            .iter()
+            .map(|format| {
+                let format = match format {
+                    CoverageFormat::Lcov => proto::CoverageFormat::Lcov,
+                    CoverageFormat::LlvmCovJson => proto::CoverageFormat::LlvmCovJson,
+                    CoverageFormat::Cobertura => proto::CoverageFormat::Cobertura,
+                };
+                format.into()
+            })
+            .collect(),
+        lines_covered: summary.lines_covered,
+        lines_total: summary.lines_total,
+        branches_covered: summary.branches_covered,
+        branches_total: summary.branches_total,
+    }
+}
+
+fn job_timing(job: &JobTiming, runner_os: &str) -> proto::JobTiming {
+    let cache_status = match job.cache_status {
+        CacheStatus::Hit => proto::CacheStatus::Hit,
+        CacheStatus::Partial => proto::CacheStatus::Partial,
+        CacheStatus::Miss => proto::CacheStatus::Miss,
+        CacheStatus::Unknown => proto::CacheStatus::Unspecified,
+    };
+    proto::JobTiming {
+        duration_ms: job.duration_ms,
+        started_at_ms: job.started_at_ms,
+        queue_ms: job.queue_ms,
+        runner_os: runner_os.to_owned(),
+        complete: job.complete,
+        // The job is still running when the CLI runs, so it has no
+        // conclusion yet.
+        conclusion: None,
+        cache_status: cache_status.into(),
+        cache_restore_ms: job.cache_restore_ms,
+        cache_save_ms: job.cache_save_ms,
+        slowest_steps: job.slowest_steps.iter().map(step_timing).collect(),
+    }
+}
+
+fn step_timing(step: &StepTiming) -> proto::StepTiming {
+    proto::StepTiming {
+        name: step.name.clone(),
+        duration_ms: step.duration_ms,
+        conclusion: step.conclusion.clone(),
+    }
+}
+
+/// Where the runner issues OIDC tokens. GitHub sets these only when the job
+/// has `id-token: write`, and never for pull requests from forks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenSource {
+    pub url: String,
+    pub token: String,
+}
+
+impl TokenSource {
+    pub fn new(url: Option<String>, token: Option<String>) -> Option<Self> {
+        Some(Self {
+            url: url?,
+            token: token?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct IdToken {
+    value: String,
+}
+
+pub struct Client {
+    agent: ureq::Agent,
+    api_url: String,
+}
+
+impl Client {
+    pub fn new(api_url: &str) -> Self {
+        // Read error bodies: the API explains a rejection in plain text.
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        Self {
+            agent,
+            api_url: api_url.trim_end_matches('/').to_owned(),
+        }
+    }
+
+    /// Requests an OIDC token whose audience is the API URL.
+    pub fn id_token(&self, source: &TokenSource) -> Result<String> {
+        let mut response = self
+            .agent
+            .get(&source.url)
+            .query("audience", &self.api_url)
+            .header("Authorization", &format!("Bearer {}", source.token))
+            .header("User-Agent", USER_AGENT)
+            .call()
+            .context("OIDC token request failed")?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            bail!("OIDC token request returned HTTP {status}");
+        }
+        let token: IdToken = response
+            .body_mut()
+            .read_json()
+            .context("invalid OIDC token response")?;
+        Ok(token.value)
+    }
+
+    /// Sends the request, gzip-compressed, and decodes the baselines the
+    /// API returns.
+    pub fn upload(
+        &self,
+        id_token: &str,
+        request: &proto::IngestRequest,
+    ) -> Result<proto::IngestResponse> {
+        let url = format!("{}/v1/ingest", self.api_url);
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+        gzip.write_all(&request.encode_to_vec())?;
+        let body = gzip.finish()?;
+        let mut response = self
+            .agent
+            .post(&url)
+            .header("Authorization", &format!("Bearer {id_token}"))
+            .header("Content-Type", CONTENT_TYPE)
+            .header("Content-Encoding", "gzip")
+            .header("User-Agent", USER_AGENT)
+            .send(&body[..])
+            .with_context(|| format!("POST {url} failed"))?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            let message = response.body_mut().read_to_string().unwrap_or_default();
+            let hint = if status == 403 {
+                " (install the Barnacle GitHub App on the repository owner)"
+            } else {
+                ""
+            };
+            bail!(
+                "POST {url} returned HTTP {status}{hint}: {}",
+                message.trim()
+            );
+        }
+        let bytes = response.body_mut().read_to_vec()?;
+        proto::IngestResponse::decode(bytes.as_slice()).context("invalid ingest response")
+    }
+}
+
+/// Log lines for the baselines the API returned.
+pub fn describe(response: &proto::IngestResponse) -> Vec<String> {
+    let mut lines = Vec::new();
+    match &response.duration {
+        Some(d) if d.samples > 0 => lines.push(format!(
+            "duration baseline: p50 {:.1}s over {} runs in {} days",
+            d.p50_ms as f64 / 1000.0,
+            d.samples,
+            d.window_days
+        )),
+        _ => lines.push("duration baseline: not enough history yet".to_owned()),
+    }
+    if let Some(c) = &response.coverage {
+        let sha = c.head_sha.get(..7).unwrap_or(&c.head_sha);
+        lines.push(format!(
+            "coverage baseline: {} of {} lines at {sha}",
+            c.lines_covered, c.lines_total
+        ));
+    }
+    for test in &response.flaky_tests {
+        lines.push(format!(
+            "flaky: {}::{} ({} flaky failures in {} runs)",
+            test.suite, test.name, test.flaky_failures, test.runs
+        ));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_carries_every_case_and_the_job() {
+        let mut summary = JobSummary::new("Test (ubuntu-latest)", "rust");
+        summary.coverage = Some(CoverageSummary {
+            formats: vec![
+                CoverageFormat::Lcov,
+                CoverageFormat::LlvmCovJson,
+                CoverageFormat::Cobertura,
+            ],
+            files: 3,
+            lines_covered: 80,
+            lines_total: 100,
+            branches_covered: 4,
+            branches_total: 10,
+        });
+        summary.job = Some(JobTiming {
+            name: "Test (ubuntu-latest)".into(),
+            duration_ms: 90_000,
+            started_at_ms: Some(1_000),
+            queue_ms: 2_000,
+            slowest_steps: vec![StepTiming {
+                name: "Run tests".into(),
+                duration_ms: 60_000,
+                conclusion: Some("success".into()),
+            }],
+            cache_status: CacheStatus::Partial,
+            complete: false,
+            cache_restore_ms: 300,
+            cache_save_ms: 0,
+            url: None,
+        });
+        let mut flaky = TestCase::new("core", "net::retry", TestStatus::Passed);
+        flaky.retries = 2;
+        flaky.duration_ms = 40;
+        flaky.message = Some("must not be sent".into());
+        let cases = [
+            flaky,
+            TestCase::new("core", "breaks", TestStatus::Failed),
+            TestCase::new("core", "ignored", TestStatus::Skipped),
+        ];
+
+        let request = request(&summary, &cases, Some(12), Some("Linux"));
+        assert_eq!(
+            request,
+            proto::IngestRequest {
+                job_name: "Test (ubuntu-latest)".into(),
+                flag: "rust".into(),
+                pr_number: Some(12),
+                tests: vec![
+                    proto::TestCase {
+                        suite: "core".into(),
+                        name: "net::retry".into(),
+                        status: proto::TestStatus::Passed.into(),
+                        duration_ms: 40,
+                        retries: 2,
+                    },
+                    proto::TestCase {
+                        suite: "core".into(),
+                        name: "breaks".into(),
+                        status: proto::TestStatus::Failed.into(),
+                        duration_ms: 0,
+                        retries: 0,
+                    },
+                    proto::TestCase {
+                        suite: "core".into(),
+                        name: "ignored".into(),
+                        status: proto::TestStatus::Skipped.into(),
+                        duration_ms: 0,
+                        retries: 0,
+                    },
+                ],
+                coverage: Some(proto::Coverage {
+                    formats: vec![
+                        proto::CoverageFormat::Lcov.into(),
+                        proto::CoverageFormat::LlvmCovJson.into(),
+                        proto::CoverageFormat::Cobertura.into(),
+                    ],
+                    lines_covered: 80,
+                    lines_total: 100,
+                    branches_covered: 4,
+                    branches_total: 10,
+                }),
+                job: Some(proto::JobTiming {
+                    duration_ms: 90_000,
+                    started_at_ms: Some(1_000),
+                    queue_ms: 2_000,
+                    runner_os: "Linux".into(),
+                    complete: false,
+                    conclusion: None,
+                    cache_status: proto::CacheStatus::Partial.into(),
+                    cache_restore_ms: 300,
+                    cache_save_ms: 0,
+                    slowest_steps: vec![proto::StepTiming {
+                        name: "Run tests".into(),
+                        duration_ms: 60_000,
+                        conclusion: Some("success".into()),
+                    }],
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn cache_statuses_map_to_the_contract() {
+        let status = |cache_status| {
+            let job = JobTiming {
+                cache_status,
+                ..JobTiming::default()
+            };
+            job_timing(&job, "").cache_status
+        };
+        assert_eq!(status(CacheStatus::Hit), proto::CacheStatus::Hit as i32);
+        assert_eq!(status(CacheStatus::Miss), proto::CacheStatus::Miss as i32);
+        assert_eq!(
+            status(CacheStatus::Unknown),
+            proto::CacheStatus::Unspecified as i32
+        );
+    }
+
+    #[test]
+    fn request_without_tests_coverage_or_timing() {
+        let summary = JobSummary::new("lint", "lint");
+        let request = request(&summary, &[], None, None);
+        assert!(request.tests.is_empty());
+        assert_eq!(request.coverage, None);
+        assert_eq!(request.job, None);
+        assert_eq!(request.pr_number, None);
+    }
+
+    #[test]
+    fn token_source_needs_both_variables() {
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            TokenSource::new(some("https://t"), some("secret")),
+            Some(TokenSource {
+                url: "https://t".into(),
+                token: "secret".into()
+            })
+        );
+        assert_eq!(TokenSource::new(some("https://t"), None), None);
+        assert_eq!(TokenSource::new(None, some("secret")), None);
+    }
+
+    #[test]
+    fn describes_the_baselines() {
+        let response = proto::IngestResponse {
+            duration: Some(proto::DurationBaseline {
+                p50_ms: 61_500,
+                window_days: 14,
+                samples: 9,
+            }),
+            coverage: Some(proto::CoverageBaseline {
+                lines_covered: 80,
+                lines_total: 100,
+                head_sha: "0123456789abcdef".into(),
+            }),
+            flaky_tests: vec![proto::FlakyTest {
+                suite: "core".into(),
+                name: "net::retry".into(),
+                flaky_failures: 3,
+                runs: 9,
+            }],
+        };
+        assert_eq!(
+            describe(&response),
+            [
+                "duration baseline: p50 61.5s over 9 runs in 14 days",
+                "coverage baseline: 80 of 100 lines at 0123456",
+                "flaky: core::net::retry (3 flaky failures in 9 runs)",
+            ]
+        );
+        assert_eq!(
+            describe(&proto::IngestResponse::default()),
+            ["duration baseline: not enough history yet"]
+        );
+    }
+}

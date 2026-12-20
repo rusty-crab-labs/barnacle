@@ -8,6 +8,9 @@ use std::thread;
 
 use barnacle_cli::run_from_args;
 use barnacle_core::model::JobSummary;
+use barnacle_proto::ingest::v1::{DurationBaseline, IngestRequest, IngestResponse};
+use flate2::read::GzDecoder;
+use prost::Message;
 
 fn barnacle_bin() -> &'static str {
     env!("CARGO_BIN_EXE_barnacle")
@@ -1006,6 +1009,28 @@ fn run_warns_when_a_pr_lacks_repo_or_token_and_skips_without_a_pr() {
 }
 
 fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String, String) {
+    let request = read_raw_request(stream);
+    let body = String::from_utf8(request.body).unwrap();
+    (request.method, request.path, body)
+}
+
+struct RawRequest {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl RawRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+fn read_raw_request(stream: &mut std::net::TcpStream) -> RawRequest {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let header_end;
@@ -1025,14 +1050,14 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String, Strin
     let method = parts.next().unwrap().to_owned();
     let path = parts.next().unwrap().to_owned();
 
-    let mut content_length = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_length = v.trim().parse().unwrap();
-        }
-    }
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+        .collect();
+    let content_length = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .map_or(0, |(_, v)| v.parse().unwrap());
     while buf.len() < header_end + content_length {
         let n = stream.read(&mut chunk).unwrap();
         if n == 0 {
@@ -1040,6 +1065,209 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String, Strin
         }
         buf.extend_from_slice(&chunk[..n]);
     }
-    let body = String::from_utf8(buf[header_end..header_end + content_length].to_vec()).unwrap();
-    (method, path, body)
+    RawRequest {
+        method,
+        path,
+        headers,
+        body: buf[header_end..header_end + content_length].to_vec(),
+    }
+}
+
+fn reply(stream: &mut std::net::TcpStream, status: &str, content_type: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(body).unwrap();
+}
+
+/// Serves the OIDC token endpoint and then `POST /v1/ingest`, answering the
+/// upload with `status`; returns the base URL and the upload as received.
+fn serve_ingest(
+    status: &'static str,
+    body: Vec<u8>,
+) -> (String, thread::JoinHandle<(RawRequest, RawRequest)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let token = read_raw_request(&mut stream);
+        reply(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            br#"{"value":"oidc-jwt"}"#,
+        );
+        drop(stream);
+        let (mut stream, _) = listener.accept().unwrap();
+        let upload = read_raw_request(&mut stream);
+        let content_type = if status.starts_with("200") {
+            "application/x-protobuf"
+        } else {
+            "text/plain"
+        };
+        reply(&mut stream, status, content_type, &body);
+        (token, upload)
+    });
+    (base, server)
+}
+
+fn ingest_cmd(base: &str) -> Command {
+    let mut cmd = barnacle_cmd();
+    cmd.args([
+        "ingest",
+        "--junit",
+        fixture("nextest-junit.xml").to_str().unwrap(),
+        "--flag",
+        "rust",
+        "--job-name",
+        "Test",
+        "--job-timing",
+        "false",
+        "--pr",
+        "7",
+        "--barnacle-api-url",
+        base,
+    ])
+    .env(
+        "ACTIONS_ID_TOKEN_REQUEST_URL",
+        format!("{base}/token?api-version=2.0"),
+    )
+    .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "runner-token")
+    .env("RUNNER_OS", "Linux");
+    cmd
+}
+
+#[test]
+fn ingest_uploads_the_results_with_an_oidc_token() {
+    let response = IngestResponse {
+        duration: Some(DurationBaseline {
+            p50_ms: 42_000,
+            window_days: 14,
+            samples: 6,
+        }),
+        ..IngestResponse::default()
+    };
+    let (base, server) = serve_ingest("200 OK", response.encode_to_vec());
+    let output = ingest_cmd(&base).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr.contains("duration baseline: p50 42.0s over 6 runs in 14 days"),
+        "{stderr}"
+    );
+
+    let (token, upload) = server.join().unwrap();
+    assert_eq!(token.method, "GET");
+    let audience = format!("audience={}", base.replace(':', "%3A").replace('/', "%2F"));
+    assert!(
+        token.path.starts_with("/token?api-version=2.0&"),
+        "{}",
+        token.path
+    );
+    assert!(token.path.ends_with(&audience), "{}", token.path);
+    assert_eq!(token.header("Authorization"), Some("Bearer runner-token"));
+
+    assert_eq!(
+        (upload.method.as_str(), upload.path.as_str()),
+        ("POST", "/v1/ingest")
+    );
+    assert_eq!(upload.header("Authorization"), Some("Bearer oidc-jwt"));
+    assert_eq!(
+        upload.header("Content-Type"),
+        Some("application/x-protobuf")
+    );
+    assert_eq!(upload.header("Content-Encoding"), Some("gzip"));
+    let mut raw = Vec::new();
+    GzDecoder::new(upload.body.as_slice())
+        .read_to_end(&mut raw)
+        .unwrap();
+    let request = IngestRequest::decode(raw.as_slice()).unwrap();
+    assert_eq!(request.job_name, "Test");
+    assert_eq!(request.flag, "rust");
+    assert_eq!(request.pr_number, Some(7));
+    assert!(!request.tests.is_empty());
+    assert!(request.tests.iter().any(|t| t.retries > 0));
+}
+
+#[test]
+fn ingest_warns_instead_of_failing_when_rejected() {
+    let (base, server) = serve_ingest(
+        "403 Forbidden",
+        b"repository octo/repo is not enabled".to_vec(),
+    );
+    let output = ingest_cmd(&base).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("ingest failed"), "{stderr}");
+    assert!(
+        stderr.contains("install the Barnacle GitHub App"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("is not enabled"), "{stderr}");
+    server.join().unwrap();
+}
+
+#[test]
+fn ingest_skips_without_an_oidc_token() {
+    let output = barnacle_cmd()
+        .args(["ingest", "--job-timing", "false"])
+        .env_remove("ACTIONS_ID_TOKEN_REQUEST_URL")
+        .env_remove("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("skipping ingest"), "{stderr}");
+}
+
+#[test]
+fn ingest_warns_when_the_reports_cannot_be_read() {
+    let output = barnacle_cmd()
+        .args([
+            "ingest",
+            "--junit",
+            "does-not-exist-*.xml",
+            "--job-timing",
+            "false",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("skipping ingest"), "{stderr}");
+}
+
+#[test]
+fn run_uploads_when_ingest_is_enabled() {
+    let (base, server) = serve_ingest("200 OK", Vec::new());
+    let dir = temp_dir("run-ingest");
+    let output = barnacle_cmd()
+        .current_dir(&dir)
+        .args([
+            "run",
+            "--ingest",
+            "--comment",
+            "false",
+            "--step-summary",
+            "false",
+            "--job-timing",
+            "false",
+            "--out",
+            "summary.json",
+            "--barnacle-api-url",
+            &base,
+        ])
+        .env("ACTIONS_ID_TOKEN_REQUEST_URL", format!("{base}/token"))
+        .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "runner-token")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("not enough history yet"), "{stderr}");
+    let (_, upload) = server.join().unwrap();
+    assert_eq!(upload.path, "/v1/ingest");
+    let _ = fs::remove_dir_all(dir);
 }
