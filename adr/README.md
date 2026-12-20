@@ -9,3 +9,4 @@ Significant architectural decisions are recorded here using the
 - [0001](./0001-stateless-pr-comment-aggregation.md) - Stateless pull request comment aggregation and core boundary
 - [0002](./0002-coverage-merge-granularity.md) - Coverage merge granularity
 - [0003](./0003-public-ingest-contract.md) - Public Protobuf ingest contract
+- [0004](./0004-ingest-client.md) - Ingest client
