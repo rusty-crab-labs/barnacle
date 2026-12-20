@@ -86,6 +86,9 @@ pub struct TotalsRow {
 pub struct ListedTest {
     pub flag: String,
     pub name: String,
+    /// Jobs that reported the test, in summary order; empty when the summary
+    /// has a single job, where naming it adds nothing.
+    pub jobs: Vec<String>,
     pub duration: Option<String>,
     pub message: Option<String>,
 }
@@ -143,7 +146,7 @@ impl SummaryView {
 
         let mut failures = Vec::new();
         let mut flaky = Vec::new();
-        let mut slowest_raw: Vec<(&str, &TestRef)> = Vec::new();
+        let mut slowest_raw: Vec<(&JobSummary, &TestRef)> = Vec::new();
         let mut slowest_steps = Vec::new();
 
         for job in jobs {
@@ -154,14 +157,10 @@ impl SummaryView {
                     sum_failed += t.failed;
                     sum_skipped += t.skipped;
                     sum_flaky += t.flaky;
-                    for item in &t.failures {
-                        failures.push(ListedTest::from_ref(&job.flag, item, true));
-                    }
-                    for item in &t.flaky_tests {
-                        flaky.push(ListedTest::from_ref(&job.flag, item, false));
-                    }
+                    failures.extend(t.failures.iter().map(|item| (job, item)));
+                    flaky.extend(t.flaky_tests.iter().map(|item| (job, item)));
                     for item in &t.slowest {
-                        slowest_raw.push((&job.flag, item));
+                        slowest_raw.push((job, item));
                     }
                     format_tests_summary(t.passed, t.failed, t.skipped, t.flaky)
                 }
@@ -243,11 +242,9 @@ impl SummaryView {
                 .cmp(&a.1.duration_ms)
                 .then_with(|| a.1.name.cmp(&b.1.name))
         });
-        slowest_raw.truncate(SLOWEST_TESTS);
-        let slowest_tests = slowest_raw
-            .into_iter()
-            .map(|(flag, r)| ListedTest::from_ref(flag, r, false))
-            .collect();
+        let multi_job = jobs.len() > 1;
+        let mut slowest_tests = group_by_test(slowest_raw, multi_job, false);
+        slowest_tests.truncate(SLOWEST_TESTS);
 
         let totals = (jobs.len() > 1).then(|| TotalsRow {
             job_count: jobs.len(),
@@ -259,6 +256,8 @@ impl SummaryView {
         });
 
         let omitted_failures = sum_failed.saturating_sub(failures.len() as u64);
+        let failures = group_by_test(failures, multi_job, true);
+        let flaky = group_by_test(flaky, multi_job, false);
 
         Self {
             commit,
@@ -416,38 +415,69 @@ impl SummaryView {
     }
 }
 
-impl ListedTest {
-    fn from_ref(flag: &str, r: &TestRef, include_message: bool) -> Self {
-        Self {
-            flag: flag.to_owned(),
-            name: r.display_name(),
-            duration: (r.duration_ms > 0).then(|| format_duration(r.duration_ms)),
-            message: if include_message {
-                r.message.clone()
-            } else {
-                None
-            },
+/// Lists each test once per flag, with every job that reported it. The
+/// first occurrence keeps its duration and message, so callers order
+/// `items` by priority (slowest first for the slowest list).
+fn group_by_test(
+    items: Vec<(&JobSummary, &TestRef)>,
+    name_jobs: bool,
+    include_message: bool,
+) -> Vec<ListedTest> {
+    let mut listed: Vec<ListedTest> = Vec::new();
+    for (job, r) in items {
+        let name = r.display_name();
+        let index = match listed
+            .iter()
+            .position(|t| t.flag == job.flag && t.name == name)
+        {
+            Some(index) => index,
+            None => {
+                listed.push(ListedTest {
+                    flag: job.flag.clone(),
+                    name,
+                    jobs: Vec::new(),
+                    duration: (r.duration_ms > 0).then(|| format_duration(r.duration_ms)),
+                    message: include_message.then(|| r.message.clone()).flatten(),
+                });
+                listed.len() - 1
+            }
+        };
+        let jobs = &mut listed[index].jobs;
+        if name_jobs && !jobs.contains(&job.job_name) {
+            jobs.push(job.job_name.clone());
         }
     }
+    listed
+}
 
+impl ListedTest {
     fn render_bullet(&self) -> String {
-        let tag = code(&format!("[{}]", self.flag));
-        let name = code(&self.name);
         let dur = self
             .duration
             .as_deref()
             .map_or_else(String::new, |d| format!(" ({d})"));
+        let head = format!("{}{dur}{}", self.label(), self.in_jobs());
         match &self.message {
-            Some(msg) => format!("{tag} {name}{dur} - {}", code(msg)),
-            None => format!("{tag} {name}{dur}"),
+            Some(msg) => format!("{head} - {}", code(msg)),
+            None => head,
         }
     }
 
     fn render_slowest_bullet(&self) -> String {
-        let tag = code(&format!("[{}]", self.flag));
-        let name = code(&self.name);
         let dur = self.duration.as_deref().unwrap_or("0ms");
-        format!("{tag} {name} - {dur}")
+        format!("{} - {dur}{}", self.label(), self.in_jobs())
+    }
+
+    fn label(&self) -> String {
+        format!("{} {}", code(&format!("[{}]", self.flag)), code(&self.name))
+    }
+
+    fn in_jobs(&self) -> String {
+        if self.jobs.is_empty() {
+            return String::new();
+        }
+        let names: Vec<String> = self.jobs.iter().map(|j| code(j)).collect();
+        format!(" in {}", names.join(", "))
     }
 }
 
@@ -752,6 +782,47 @@ mod tests {
         let jobs = [timed("rust", 2, 300_000), other_run];
         let totals = SummaryView::build(&jobs, None).totals.unwrap();
         assert_eq!(totals.wall.as_deref(), Some("1m 20s"));
+    }
+
+    #[test]
+    fn lists_a_test_once_with_the_jobs_that_reported_it() {
+        let on = |job_name: &str| {
+            let mut job = sample_job("rust", "abc1234", true);
+            job.job_name = job_name.to_owned();
+            job.key = JobSummary::key_for(job_name, "rust");
+            job
+        };
+        let jobs = [on("Test (macos)"), on("Test (ubuntu)")];
+        let view = SummaryView::build(&jobs, None);
+
+        assert_eq!(view.total_failed, 2);
+        assert_eq!(view.failures.len(), 1);
+        assert_eq!(view.failures[0].jobs, ["Test (macos)", "Test (ubuntu)"]);
+        assert_eq!(view.flaky.len(), 1);
+        let names: Vec<&str> = view.slowest_tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["suite::breaks", "suite::flaky_retry", "suite::fast_ok"]
+        );
+
+        let md = render_markdown(&jobs, None);
+        assert!(md.contains(
+            "- `[rust]` `suite::breaks` (450ms) in `Test (macos)`, `Test (ubuntu)` - ``assertion"
+        ));
+        assert!(md.contains(
+            "- `[rust]` `suite::flaky_retry` (350ms) in `Test (macos)`, `Test (ubuntu)`\n"
+        ));
+        assert!(
+            md.contains("- `[rust]` `suite::breaks` - 450ms in `Test (macos)`, `Test (ubuntu)`")
+        );
+    }
+
+    #[test]
+    fn single_job_summary_does_not_name_the_job() {
+        let jobs = [sample_job("rust", "abc1234", true)];
+        let md = render_markdown(&jobs, None);
+        assert!(md.contains("- `[rust]` `suite::breaks` (450ms) - ``assertion"));
+        assert!(!md.contains(" in `test-rust`"));
     }
 
     #[test]
