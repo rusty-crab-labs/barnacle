@@ -82,6 +82,13 @@ Multiple jobs in the same workflow (`rust`, `ui`, `python`, `go`) merge their
 results into a single `<!-- barnacle:summary -->` sticky PR comment keyed by
 `(job_name, flag)`, resetting automatically when a new commit is pushed.
 
+Each job reads the comment, merges its results, and writes it back. GitHub
+has no conditional update for comments, so two jobs that finish within about a
+second of each other can overwrite each other's results. To recover, each job
+waits 3 seconds after writing, reads the comment again, and writes it again
+if its results are missing. That makes the overwrite rare, but not
+impossible. For an exact comment, use a single downstream summary job (below).
+
 For large parallel build matrices, each job can write a `summary-out` artifact
 and a single downstream summary job can run `barnacle refresh` followed by
 `barnacle comment --summary "summaries/**/*.json"`. `refresh` rewrites the

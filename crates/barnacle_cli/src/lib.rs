@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use barnacle_core::coverage;
@@ -20,6 +21,10 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::github::{GitHubClient, UpsertOutcome, detect_pr_number};
 use crate::report::{extract_summaries, merge_summaries, render_markdown};
+
+/// Longer than a concurrent job's read-then-write of the comment (about a
+/// second), so an overwrite has happened by the time this job checks.
+const COMMENT_VERIFY_DELAY: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Parser)]
 #[command(
@@ -621,7 +626,11 @@ fn post_sticky(
     repo_url: Option<&str>,
     strict_permissions: bool,
 ) -> Result<()> {
-    let client = GitHubClient::new(api_url, token);
+    let mut client = GitHubClient::new(api_url, token);
+    // Concurrent comment writes only happen between jobs of a workflow.
+    if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
+        client = client.with_comment_verify(COMMENT_VERIFY_DELAY);
+    }
     match client.upsert_sticky_comment(repo, pr_number, incoming, repo_url)? {
         UpsertOutcome::Created { url } => eprintln!("barnacle: created PR comment {url}"),
         UpsertOutcome::Updated { url } => eprintln!("barnacle: updated PR comment {url}"),

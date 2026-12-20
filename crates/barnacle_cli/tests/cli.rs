@@ -369,8 +369,9 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
     let server = thread::spawn(move || {
         // Job 1 (`run`): GET jobs, GET comments, POST comment.
         // Job 2 (`run`): GET jobs (unmatched job warning), GET comments (2 markers),
-        //                PATCH primary, DELETE duplicate.
-        for _ in 0..7 {
+        //                PATCH primary, DELETE duplicate, then (inside GitHub
+        //                Actions) GET comments to check its results were kept.
+        for _ in 0..8 {
             let (mut stream, _) = listener.accept().unwrap();
             let (method, path, body) = read_http_request(&mut stream);
             let mut st = server_state.lock().unwrap();
