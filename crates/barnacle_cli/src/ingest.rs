@@ -233,6 +233,10 @@ pub fn describe(response: &proto::IngestResponse) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read as _;
+    use std::net::TcpListener;
+    use std::thread;
+
     use super::*;
 
     #[test]
@@ -379,6 +383,46 @@ mod tests {
     }
 
     #[test]
+    fn token_request_rejects_error_statuses() {
+        let base = serve_once("500 Internal Server Error", b"boom");
+        let source = TokenSource {
+            url: format!("{base}/token"),
+            token: "runner-token".into(),
+        };
+        let err = Client::new("https://api.example")
+            .id_token(&source)
+            .unwrap_err();
+        assert_eq!(err.to_string(), "OIDC token request returned HTTP 500");
+    }
+
+    #[test]
+    fn upload_reports_server_errors_without_the_app_hint() {
+        let base = serve_once("500 Internal Server Error", b"Internal Server Error\n");
+        let err = Client::new(&base)
+            .upload("jwt", &proto::IngestRequest::default())
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("POST {base}/v1/ingest returned HTTP 500: Internal Server Error")
+        );
+    }
+
+    #[test]
+    fn upload_reports_connection_failures() {
+        // Bind and drop a listener to get a loopback port nothing listens on.
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let base = format!("http://127.0.0.1:{port}");
+        let err = Client::new(&base)
+            .upload("jwt", &proto::IngestRequest::default())
+            .unwrap_err();
+        assert_eq!(err.to_string(), format!("POST {base}/v1/ingest failed"));
+    }
+
+    #[test]
     fn describes_the_baselines() {
         let response = proto::IngestResponse {
             duration: Some(proto::DurationBaseline {
@@ -410,5 +454,43 @@ mod tests {
             describe(&proto::IngestResponse::default()),
             ["duration baseline: not enough history yet"]
         );
+    }
+
+    /// Answers one request on a loopback port with `status` and `body`;
+    /// returns the base URL.
+    fn serve_once(status: &'static str, body: &'static [u8]) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // Read the whole request: closing with unread bytes resets the
+            // connection before the client reads the response.
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 8192];
+            while !request_complete(&request) {
+                let n = stream.read(&mut chunk).unwrap();
+                assert!(n > 0, "connection closed mid-request");
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+        });
+        base
+    }
+
+    fn request_complete(request: &[u8]) -> bool {
+        let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return false;
+        };
+        let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .map_or(0, |v| v.trim().parse::<usize>().unwrap());
+        request.len() >= end + 4 + length
     }
 }
