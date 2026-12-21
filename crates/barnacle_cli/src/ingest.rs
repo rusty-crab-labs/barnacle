@@ -440,6 +440,7 @@ mod tests {
                 name: "net::retry".into(),
                 flaky_failures: 3,
                 runs: 9,
+                last_flaky_at: None,
             }],
         };
         assert_eq!(

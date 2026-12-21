@@ -4,6 +4,10 @@
 //! After editing the schema, regenerate with `just proto-gen` (`buf
 //! generate`); CI fails while the committed code is stale.
 
+/// Well-known types used in the messages, such as `Timestamp`, so clients
+/// need not depend on `prost-types` themselves.
+pub use prost_types;
+
 /// Ingest API messages.
 pub mod ingest {
     /// `barnacle.ingest.v1`: one CI job's results and the comparisons
@@ -17,7 +21,7 @@ pub mod ingest {
 mod tests {
     use prost::Message;
 
-    use crate::ingest::v1::{IngestRequest, TestCase, TestStatus};
+    use crate::ingest::v1::{FlakyTest, IngestRequest, IngestResponse, TestCase, TestStatus};
 
     #[test]
     fn request_round_trips() {
@@ -36,5 +40,23 @@ mod tests {
         };
         let decoded = IngestRequest::decode(request.encode_to_vec().as_slice()).unwrap();
         assert_eq!(decoded, request);
+    }
+
+    #[test]
+    fn flaky_test_keeps_its_last_flaky_time() {
+        let response = IngestResponse {
+            flaky_tests: vec![FlakyTest {
+                suite: "parser".into(),
+                name: "retries".into(),
+                last_flaky_at: Some(prost_types::Timestamp {
+                    seconds: 1_798_000_000,
+                    nanos: 0,
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let decoded = IngestResponse::decode(response.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(decoded, response);
     }
 }

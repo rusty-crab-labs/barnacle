@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package barnacle.ingest.v1;
 
+import "google/protobuf/timestamp.proto";
+
 // One CI job's results, sent by `barnacle ingest` to `POST /v1/ingest`.
 //
 // The run identity (repository, run ID and attempt, commit, ref, event,
@@ -128,4 +130,8 @@ message FlakyTest {
   uint32 flaky_failures = 3;
   // Runs of the test within the detection window.
   uint32 runs = 4;
+  // When the test was last classified flaky. The API remembers flaky tests
+  // longer than the detection window, so for a test known only from that
+  // memory it is older than the window and flaky_failures can be 0.
+  google.protobuf.Timestamp last_flaky_at = 5;
 }

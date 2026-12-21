@@ -146,6 +146,11 @@ pub struct FlakyTest {
     /// Runs of the test within the detection window.
     #[prost(uint32, tag="4")]
     pub runs: u32,
+    /// When the test was last classified flaky. The API remembers flaky tests
+    /// longer than the detection window, so for a test known only from that
+    /// memory it is older than the window and flaky_failures can be 0.
+    #[prost(message, optional, tag="5")]
+    pub last_flaky_at: ::core::option::Option<::prost_types::Timestamp>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
