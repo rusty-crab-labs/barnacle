@@ -11,6 +11,8 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  # barnacle authenticates its upload to the Barnacle API with OIDC.
+  id-token: write
 
 jobs:
   # Gate the Rust job on Rust-relevant changes, so docs-only changes skip it
@@ -96,3 +98,4 @@ jobs:
           junit: target/nextest/ci/junit.xml
           coverage: lcov.info
           cache-hit: ${{ steps.cache.outputs.cache-hit }}
+          ingest: true
