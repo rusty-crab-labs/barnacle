@@ -204,12 +204,13 @@ impl Client {
     }
 }
 
-/// Marks the summary's failed tests that the API classifies as flaky.
+/// Marks the summary's failed and retried tests that the API classifies as
+/// flaky.
 pub fn mark_known_flaky(summary: &mut JobSummary, response: &proto::IngestResponse) {
     let Some(tests) = summary.tests.as_mut() else {
         return;
     };
-    for failure in &mut tests.failures {
+    for failure in tests.failures.iter_mut().chain(&mut tests.flaky_tests) {
         failure.known_flaky = response
             .flaky_tests
             .iter()
@@ -450,10 +451,13 @@ mod tests {
     #[test]
     fn known_flaky_verdicts_mark_failed_tests() {
         let mut summary = JobSummary::new("test", "rust");
+        let mut retried = TestCase::new("core", "retried", TestStatus::Passed);
+        retried.retries = 1;
         summary.tests = Some(TestSummary::from_cases(&[
             TestCase::new("core", "flaky", TestStatus::Failed),
             TestCase::new("core", "remembered", TestStatus::Failed),
             TestCase::new("core", "broken", TestStatus::Failed),
+            retried,
         ]));
         let response = proto::IngestResponse {
             flaky_tests: vec![
@@ -476,14 +480,28 @@ mod tests {
                     }),
                     ..proto::FlakyTest::default()
                 },
+                proto::FlakyTest {
+                    suite: "core".into(),
+                    name: "retried".into(),
+                    flaky_failures: 4,
+                    runs: 13,
+                    last_flaky_at: None,
+                },
             ],
             ..proto::IngestResponse::default()
         };
         mark_known_flaky(&mut summary, &response);
 
-        let marks: Vec<_> = summary
-            .tests
-            .unwrap()
+        let tests = summary.tests.unwrap();
+        assert_eq!(
+            tests.flaky_tests[0].known_flaky,
+            Some(KnownFlaky {
+                flaky_failures: 4,
+                runs: 13,
+                last_flaky_on: None,
+            })
+        );
+        let marks: Vec<_> = tests
             .failures
             .into_iter()
             .map(|f| (f.name, f.known_flaky))

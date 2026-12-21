@@ -848,7 +848,9 @@ mod tests {
             let mut job = sample_job("rust", "abc1234", true);
             job.job_name = job_name.to_owned();
             job.key = JobSummary::key_for(job_name, "rust");
-            job.tests.as_mut().unwrap().failures[0].known_flaky = verdict;
+            let tests = job.tests.as_mut().unwrap();
+            tests.failures[0].known_flaky = verdict.clone();
+            tests.flaky_tests[0].known_flaky = verdict;
             job
         };
         let jobs = [
@@ -871,6 +873,9 @@ mod tests {
         ];
         let md = render_markdown(&jobs, None);
         for bullet in [
+            "- `[rust]` `suite::flaky_retry` (350ms) in `Test (macos)` - known flaky: 3 flaky \
+             failures in 12 runs\n",
+            "- `[rust]` `suite::flaky_retry` (350ms) in `Test (ubuntu)`\n",
             "- `[rust]` `suite::breaks` (450ms) in `Test (macos)` - known flaky: 3 flaky \
              failures in 12 runs - ``assertion",
             "- `[rust]` `suite::breaks` (450ms) in `Test (ubuntu)` - ``assertion",

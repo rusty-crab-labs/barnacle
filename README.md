@@ -126,8 +126,8 @@ skipped for pull requests from forks (GitHub issues them no OIDC token), and
 never fails the job: failures and errors become warnings. The `barnacle ingest`
 subcommand does the same outside the Action.
 
-The PR comment then marks each failed test that the API classifies as flaky
-from its history, for example `known flaky: 4 flaky failures in 20 runs`. The
+The PR comment then marks each failed or retried test that the API classifies
+as flaky from its history, for example `known flaky: 4 flaky failures in 20 runs`. The
 API remembers a flaky test for 90 days after it was last classified flaky, so
 a test it knows only from that memory shows
 `known flaky: last flaky on 2026-11-30`.
