@@ -400,13 +400,20 @@ fn analyze(args: &AnalyzeArgs) -> Result<Analysis> {
 fn cmd_ingest(args: &IngestCommandArgs) {
     // Ingest never fails the job (ADR-0004), not even on unreadable reports.
     match analyze(&args.analyze) {
-        Ok(analysis) => upload(&analysis, args.pr, &args.ingest),
+        Ok(analysis) => {
+            upload(&analysis, args.pr, &args.ingest);
+        }
         Err(err) => warn(&format!("skipping ingest: {err:#}")),
     }
 }
 
-/// Uploads the results; every failure is a warning.
-fn upload(analysis: &Analysis, pr: Option<u64>, args: &IngestArgs) {
+/// Uploads the results and returns the API's response; every failure is a
+/// warning.
+fn upload(
+    analysis: &Analysis,
+    pr: Option<u64>,
+    args: &IngestArgs,
+) -> Option<barnacle_proto::ingest::v1::IngestResponse> {
     let Some(source) = ingest::TokenSource::new(
         non_empty_env("ACTIONS_ID_TOKEN_REQUEST_URL"),
         non_empty_env("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
@@ -415,7 +422,7 @@ fn upload(analysis: &Analysis, pr: Option<u64>, args: &IngestArgs) {
             "barnacle: no OIDC token available (needs `id-token: write`; not issued to fork \
              pull requests); skipping ingest"
         );
-        return;
+        return None;
     };
     let event_path = non_empty_env("GITHUB_EVENT_PATH");
     let github_ref = non_empty_env("GITHUB_REF");
@@ -436,8 +443,12 @@ fn upload(analysis: &Analysis, pr: Option<u64>, args: &IngestArgs) {
             for line in ingest::describe(&response) {
                 eprintln!("barnacle: {line}");
             }
+            Some(response)
         }
-        Err(err) => warn(&format!("ingest failed: {err:#}")),
+        Err(err) => {
+            warn(&format!("ingest failed: {err:#}"));
+            None
+        }
     }
 }
 
@@ -563,11 +574,16 @@ fn cmd_comment(args: &CommentArgs) -> Result<()> {
 }
 
 fn cmd_run(args: &RunArgs) -> Result<()> {
-    let analysis = cmd_analyze(&args.analyze)?;
-    if args.ingest {
-        upload(&analysis, args.pr, &args.ingest_args);
+    let mut analysis = analyze(&args.analyze)?;
+    if args.ingest
+        && let Some(response) = upload(&analysis, args.pr, &args.ingest_args)
+    {
+        ingest::mark_known_flaky(&mut analysis.summary, &response);
     }
     let summary = analysis.summary;
+    // Written after ingest, so the downstream comment job keeps the marks.
+    let json = serde_json::to_string_pretty(&summary)?;
+    write_output(args.analyze.out.as_deref(), &format!("{json}\n"))?;
     let repo_url = args
         .analyze
         .repo

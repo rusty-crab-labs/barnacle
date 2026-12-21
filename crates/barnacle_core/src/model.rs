@@ -61,6 +61,22 @@ pub struct TestRef {
     pub duration_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Set on a failed test that the Barnacle API classifies as flaky from
+    /// its history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_flaky: Option<KnownFlaky>,
+}
+
+/// The Barnacle API's flaky verdict for a test.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownFlaky {
+    /// Flaky failures and runs in the API's detection window; both 0 when
+    /// the API knows the test only from its longer memory.
+    pub flaky_failures: u32,
+    pub runs: u32,
+    /// UTC date of the last flaky classification, as `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_flaky_on: Option<String>,
 }
 
 impl TestRef {
@@ -86,6 +102,7 @@ impl From<&TestCase> for TestRef {
             name: case.name.clone(),
             duration_ms: case.duration_ms,
             message: case.message.clone(),
+            known_flaky: None,
         }
     }
 }
@@ -477,6 +494,7 @@ mod tests {
             name: "only_name".to_owned(),
             duration_ms: 0,
             message: None,
+            known_flaky: None,
         };
         assert_eq!(bare.display_name(), "only_name");
         assert_eq!(

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 
 use barnacle_core::model::{
-    CacheStatus, JobSummary, SCHEMA_VERSION, SLOWEST_TESTS, TestRef, ratio,
+    CacheStatus, JobSummary, KnownFlaky, SCHEMA_VERSION, SLOWEST_TESTS, TestRef, ratio,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
@@ -91,6 +91,9 @@ pub struct ListedTest {
     pub jobs: Vec<String>,
     pub duration: Option<String>,
     pub message: Option<String>,
+    /// The API's flaky verdict, such as `known flaky: 4 flaky failures in
+    /// 20 runs`.
+    pub known_flaky: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,9 +418,11 @@ impl SummaryView {
     }
 }
 
-/// Lists each test once per flag, with every job that reported it. The
-/// first occurrence keeps its duration and message, so callers order
-/// `items` by priority (slowest first for the slowest list).
+/// Lists each test once per flag and flaky verdict, with every job that
+/// reported it; the verdict is per job, so a test the API marks in one job
+/// only gets a bullet of its own there. The first occurrence keeps its
+/// duration and message, so callers order `items` by priority (slowest
+/// first for the slowest list).
 fn group_by_test(
     items: Vec<(&JobSummary, &TestRef)>,
     name_jobs: bool,
@@ -426,9 +431,10 @@ fn group_by_test(
     let mut listed: Vec<ListedTest> = Vec::new();
     for (job, r) in items {
         let name = r.display_name();
+        let known_flaky = r.known_flaky.as_ref().and_then(known_flaky_note);
         let index = match listed
             .iter()
-            .position(|t| t.flag == job.flag && t.name == name)
+            .position(|t| t.flag == job.flag && t.name == name && t.known_flaky == known_flaky)
         {
             Some(index) => index,
             None => {
@@ -438,6 +444,7 @@ fn group_by_test(
                     jobs: Vec::new(),
                     duration: (r.duration_ms > 0).then(|| format_duration(r.duration_ms)),
                     message: include_message.then(|| r.message.clone()).flatten(),
+                    known_flaky,
                 });
                 listed.len() - 1
             }
@@ -450,13 +457,31 @@ fn group_by_test(
     listed
 }
 
+fn known_flaky_note(verdict: &KnownFlaky) -> Option<String> {
+    if verdict.runs > 0 {
+        let failures = verdict.flaky_failures;
+        let plural = if failures == 1 { "" } else { "s" };
+        return Some(format!(
+            "known flaky: {failures} flaky failure{plural} in {} runs",
+            verdict.runs
+        ));
+    }
+    verdict
+        .last_flaky_on
+        .as_ref()
+        .map(|date| format!("known flaky: last flaky on {date}"))
+}
+
 impl ListedTest {
     fn render_bullet(&self) -> String {
         let dur = self
             .duration
             .as_deref()
             .map_or_else(String::new, |d| format!(" ({d})"));
-        let head = format!("{}{dur}{}", self.label(), self.in_jobs());
+        let mut head = format!("{}{dur}{}", self.label(), self.in_jobs());
+        if let Some(note) = &self.known_flaky {
+            head = format!("{head} - {note}");
+        }
         match &self.message {
             Some(msg) => format!("{head} - {}", code(msg)),
             None => head,
@@ -815,6 +840,61 @@ mod tests {
         assert!(
             md.contains("- `[rust]` `suite::breaks` - 450ms in `Test (macos)`, `Test (ubuntu)`")
         );
+    }
+
+    #[test]
+    fn known_flaky_failures_are_marked_in_their_jobs() {
+        let on = |job_name: &str, verdict: Option<KnownFlaky>| {
+            let mut job = sample_job("rust", "abc1234", true);
+            job.job_name = job_name.to_owned();
+            job.key = JobSummary::key_for(job_name, "rust");
+            job.tests.as_mut().unwrap().failures[0].known_flaky = verdict;
+            job
+        };
+        let jobs = [
+            on(
+                "Test (macos)",
+                Some(KnownFlaky {
+                    flaky_failures: 3,
+                    runs: 12,
+                    last_flaky_on: Some("2026-12-21".into()),
+                }),
+            ),
+            on("Test (ubuntu)", None),
+            on(
+                "Test (windows)",
+                Some(KnownFlaky {
+                    last_flaky_on: Some("2026-11-30".into()),
+                    ..KnownFlaky::default()
+                }),
+            ),
+        ];
+        let md = render_markdown(&jobs, None);
+        for bullet in [
+            "- `[rust]` `suite::breaks` (450ms) in `Test (macos)` - known flaky: 3 flaky \
+             failures in 12 runs - ``assertion",
+            "- `[rust]` `suite::breaks` (450ms) in `Test (ubuntu)` - ``assertion",
+            "- `[rust]` `suite::breaks` (450ms) in `Test (windows)` - known flaky: last flaky \
+             on 2026-11-30 - ``assertion",
+        ] {
+            assert!(md.contains(bullet), "{bullet}\n{md}");
+        }
+    }
+
+    #[test]
+    fn known_flaky_notes() {
+        let note = |flaky_failures, runs, last_flaky_on: Option<&str>| {
+            known_flaky_note(&KnownFlaky {
+                flaky_failures,
+                runs,
+                last_flaky_on: last_flaky_on.map(Into::into),
+            })
+        };
+        assert_eq!(
+            note(1, 5, None).as_deref(),
+            Some("known flaky: 1 flaky failure in 5 runs")
+        );
+        assert_eq!(note(0, 0, None), None);
     }
 
     #[test]

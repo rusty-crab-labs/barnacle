@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use barnacle_cli::run_from_args;
-use barnacle_core::model::JobSummary;
-use barnacle_proto::ingest::v1::{DurationBaseline, IngestRequest, IngestResponse};
+use barnacle_core::model::{JobSummary, KnownFlaky};
+use barnacle_proto::ingest::v1::{DurationBaseline, FlakyTest, IngestRequest, IngestResponse};
 use flate2::read::GzDecoder;
 use prost::Message;
 
@@ -1239,6 +1239,63 @@ fn ingest_warns_when_the_reports_cannot_be_read() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{stderr}");
     assert!(stderr.contains("skipping ingest"), "{stderr}");
+}
+
+#[test]
+fn run_marks_known_flaky_failures_in_the_summary() {
+    let response = IngestResponse {
+        flaky_tests: vec![FlakyTest {
+            suite: "barnacle_core".into(),
+            name: "junit::handles_malformed_entity".into(),
+            flaky_failures: 2,
+            runs: 7,
+            last_flaky_at: None,
+        }],
+        ..IngestResponse::default()
+    };
+    let (base, server) = serve_ingest("200 OK", response.encode_to_vec());
+    let dir = temp_dir("run-known-flaky");
+    let output = barnacle_cmd()
+        .current_dir(&dir)
+        .args([
+            "run",
+            "--junit",
+            fixture("nextest-junit.xml").to_str().unwrap(),
+            "--ingest",
+            "--comment",
+            "false",
+            "--step-summary",
+            "false",
+            "--job-timing",
+            "false",
+            "--out",
+            "summary.json",
+            "--barnacle-api-url",
+            &base,
+        ])
+        .env("ACTIONS_ID_TOKEN_REQUEST_URL", format!("{base}/token"))
+        .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "runner-token")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    server.join().unwrap();
+    let summary: JobSummary =
+        serde_json::from_str(&fs::read_to_string(dir.join("summary.json")).unwrap()).unwrap();
+    let failures = summary.tests.unwrap().failures;
+    assert_eq!(failures.len(), 1);
+    assert_eq!(
+        failures[0].known_flaky,
+        Some(KnownFlaky {
+            flaky_failures: 2,
+            runs: 7,
+            last_flaky_on: None,
+        })
+    );
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]

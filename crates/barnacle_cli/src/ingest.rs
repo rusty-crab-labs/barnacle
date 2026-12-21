@@ -4,10 +4,11 @@ use std::io::Write as _;
 
 use anyhow::{Context, Result, bail};
 use barnacle_core::model::{
-    CacheStatus, CoverageFormat, CoverageSummary, JobSummary, JobTiming, StepTiming, TestCase,
-    TestStatus,
+    CacheStatus, CoverageFormat, CoverageSummary, JobSummary, JobTiming, KnownFlaky, StepTiming,
+    TestCase, TestStatus,
 };
 use barnacle_proto::ingest::v1 as proto;
+use barnacle_proto::prost_types;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use prost::Message;
@@ -203,6 +204,29 @@ impl Client {
     }
 }
 
+/// Marks the summary's failed tests that the API classifies as flaky.
+pub fn mark_known_flaky(summary: &mut JobSummary, response: &proto::IngestResponse) {
+    let Some(tests) = summary.tests.as_mut() else {
+        return;
+    };
+    for failure in &mut tests.failures {
+        failure.known_flaky = response
+            .flaky_tests
+            .iter()
+            .find(|t| t.suite == failure.suite && t.name == failure.name)
+            .map(|t| KnownFlaky {
+                flaky_failures: t.flaky_failures,
+                runs: t.runs,
+                last_flaky_on: t.last_flaky_at.as_ref().and_then(utc_date),
+            });
+    }
+}
+
+fn utc_date(at: &prost_types::Timestamp) -> Option<String> {
+    let at = jiff::Timestamp::new(at.seconds, at.nanos).ok()?;
+    Some(at.strftime("%Y-%m-%d").to_string())
+}
+
 /// Log lines for the baselines the API returned.
 pub fn describe(response: &proto::IngestResponse) -> Vec<String> {
     let mut lines = Vec::new();
@@ -238,6 +262,7 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use barnacle_core::model::TestSummary;
 
     #[test]
     fn request_carries_every_case_and_the_job() {
@@ -420,6 +445,74 @@ mod tests {
             .upload("jwt", &proto::IngestRequest::default())
             .unwrap_err();
         assert_eq!(err.to_string(), format!("POST {base}/v1/ingest failed"));
+    }
+
+    #[test]
+    fn known_flaky_verdicts_mark_failed_tests() {
+        let mut summary = JobSummary::new("test", "rust");
+        summary.tests = Some(TestSummary::from_cases(&[
+            TestCase::new("core", "flaky", TestStatus::Failed),
+            TestCase::new("core", "remembered", TestStatus::Failed),
+            TestCase::new("core", "broken", TestStatus::Failed),
+        ]));
+        let response = proto::IngestResponse {
+            flaky_tests: vec![
+                proto::FlakyTest {
+                    suite: "core".into(),
+                    name: "flaky".into(),
+                    flaky_failures: 3,
+                    runs: 9,
+                    last_flaky_at: Some(prost_types::Timestamp {
+                        seconds: 1_798_502_400,
+                        nanos: 0,
+                    }),
+                },
+                proto::FlakyTest {
+                    suite: "core".into(),
+                    name: "remembered".into(),
+                    last_flaky_at: Some(prost_types::Timestamp {
+                        seconds: 1_796_428_800,
+                        nanos: 0,
+                    }),
+                    ..proto::FlakyTest::default()
+                },
+            ],
+            ..proto::IngestResponse::default()
+        };
+        mark_known_flaky(&mut summary, &response);
+
+        let marks: Vec<_> = summary
+            .tests
+            .unwrap()
+            .failures
+            .into_iter()
+            .map(|f| (f.name, f.known_flaky))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                (
+                    "flaky".to_owned(),
+                    Some(KnownFlaky {
+                        flaky_failures: 3,
+                        runs: 9,
+                        last_flaky_on: Some("2026-12-29".into()),
+                    })
+                ),
+                (
+                    "remembered".to_owned(),
+                    Some(KnownFlaky {
+                        last_flaky_on: Some("2026-12-05".into()),
+                        ..KnownFlaky::default()
+                    })
+                ),
+                ("broken".to_owned(), None),
+            ]
+        );
+
+        let mut no_tests = JobSummary::new("lint", "rust");
+        mark_known_flaky(&mut no_tests, &response);
+        assert_eq!(no_tests.tests, None);
     }
 
     #[test]

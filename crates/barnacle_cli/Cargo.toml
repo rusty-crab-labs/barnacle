@@ -33,6 +33,7 @@ base64.workspace = true
 clap.workspace = true
 flate2.workspace = true
 glob.workspace = true
+jiff.workspace = true
 prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
