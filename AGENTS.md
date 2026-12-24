@@ -20,7 +20,10 @@ Actions job timings into multi-job sticky pull request summaries.
   source of truth for `crates/barnacle_proto`.
 - `crates/barnacle_proto`: Rust types generated from `proto/` with `buf generate`.
   The generated code is committed; regenerate it with `just proto-gen`, never
-  edit it by hand.
+  edit it by hand. A new field is wire compatible but breaks Rust code that
+  builds the message as a struct literal, so mark the commit breaking
+  (`feat(proto)!:`). knope then bumps the minor version, and dependents built
+  against an older `barnacle_proto` keep resolving to it.
 
 ## Workflow
 
