@@ -16,6 +16,7 @@ use barnacle_core::github_jobs::{JobLookup, analyze_jobs_json, cache_status_from
 use barnacle_core::junit;
 use barnacle_core::model::CacheStatus;
 use barnacle_core::model::{JobSummary, TestCase, TestSummary};
+use barnacle_proto::ingest::v1::CommentWriter;
 use clap::{Args, Parser, Subcommand};
 
 use crate::github::{GitHubClient, UpsertOutcome, detect_pr_number};
@@ -400,7 +401,7 @@ fn cmd_ingest(args: &IngestCommandArgs) {
     // Ingest never fails the job (ADR-0004), not even on unreadable reports.
     match analyze(&args.analyze) {
         Ok(analysis) => {
-            upload(&analysis, args.pr, &args.ingest);
+            upload(&analysis, args.pr, &args.ingest, false);
         }
         Err(err) => warn(&format!("skipping ingest: {err:#}")),
     }
@@ -412,6 +413,7 @@ fn upload(
     analysis: &Analysis,
     pr: Option<u64>,
     args: &IngestArgs,
+    defer_comment: bool,
 ) -> Option<barnacle_proto::ingest::v1::IngestResponse> {
     let Some(source) = ingest::TokenSource::new(
         non_empty_env("ACTIONS_ID_TOKEN_REQUEST_URL"),
@@ -431,6 +433,7 @@ fn upload(
         &analysis.cases,
         pr_number,
         non_empty_env("RUNNER_OS").as_deref(),
+        defer_comment,
     );
     let client = ingest::Client::new(&args.barnacle_api_url);
     match client
@@ -574,10 +577,18 @@ fn cmd_comment(args: &CommentArgs) -> Result<()> {
 
 fn cmd_run(args: &RunArgs) -> Result<()> {
     let mut analysis = analyze(&args.analyze)?;
+    let event_path = non_empty_env("GITHUB_EVENT_PATH");
+    let github_ref = non_empty_env("GITHUB_REF");
+    // Only a job that would write the comment leaves it to the App, so a
+    // fan-in `barnacle comment` job stays the only writer (ADR-0005).
+    let comment_pr = detect_pr_number(args.pr, event_path.as_deref(), github_ref.as_deref())
+        .filter(|_| args.comment);
+    let mut writer = CommentWriter::Unspecified;
     if args.ingest
-        && let Some(response) = upload(&analysis, args.pr, &args.ingest_args)
+        && let Some(response) = upload(&analysis, args.pr, &args.ingest_args, comment_pr.is_some())
     {
         ingest::mark_known_flaky(&mut analysis.summary, &response);
+        writer = response.comment_writer();
     }
     let summary = analysis.summary;
     // Written after ingest, so the downstream comment job keeps the marks.
@@ -594,12 +605,16 @@ fn cmd_run(args: &RunArgs) -> Result<()> {
         write_step_summary(&md)?;
     }
 
-    if args.comment {
-        let event_path = non_empty_env("GITHUB_EVENT_PATH");
-        let github_ref = non_empty_env("GITHUB_REF");
-        if let Some(pr_number) =
-            detect_pr_number(args.pr, event_path.as_deref(), github_ref.as_deref())
-        {
+    if let Some(pr_number) = comment_pr {
+        if writer == CommentWriter::App {
+            eprintln!("barnacle: the Barnacle App writes the PR #{pr_number} comment");
+        } else {
+            if writer == CommentWriter::CliPermissionMissing {
+                notice(
+                    "approve the Barnacle App's Pull requests write permission to let the App \
+                     write the PR comment, so parallel jobs no longer race to update it",
+                );
+            }
             match (
                 args.analyze.repo.as_deref().filter(|s| !s.is_empty()),
                 args.analyze
@@ -766,6 +781,14 @@ fn write_step_summary(markdown: &str) -> Result<()> {
 
 fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn notice(msg: &str) {
+    if non_empty_env("GITHUB_ACTIONS").is_some() {
+        eprintln!("::notice::barnacle: {msg}");
+    } else {
+        eprintln!("barnacle: {msg}");
+    }
 }
 
 fn warn(msg: &str) {

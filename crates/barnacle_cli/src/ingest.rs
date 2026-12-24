@@ -5,7 +5,7 @@ use std::io::Write as _;
 use anyhow::{Context, Result, bail};
 use barnacle_core::model::{
     CacheStatus, CoverageFormat, CoverageSummary, JobSummary, JobTiming, KnownFlaky, StepTiming,
-    TestCase, TestStatus,
+    TestCase, TestStatus, short_message,
 };
 use barnacle_proto::ingest::v1 as proto;
 use barnacle_proto::prost_types;
@@ -19,28 +19,35 @@ const CONTENT_TYPE: &str = "application/x-protobuf";
 const USER_AGENT: &str = concat!("barnacle/", env!("CARGO_PKG_VERSION"));
 
 /// Builds the request for one job from its summary and every parsed test case.
+/// With `defer_comment` the job leaves the PR comment to the App, so the
+/// request also carries what the App comment shows: the failure messages and
+/// the job ID (ADR-0005).
 pub fn request(
     summary: &JobSummary,
     cases: &[TestCase],
     pr_number: Option<u64>,
     runner_os: Option<&str>,
+    defer_comment: bool,
 ) -> proto::IngestRequest {
     proto::IngestRequest {
         job_name: summary.job_name.clone(),
         flag: summary.flag.clone(),
         pr_number,
-        tests: cases.iter().map(test_case).collect(),
+        tests: cases
+            .iter()
+            .map(|case| test_case(case, defer_comment))
+            .collect(),
         coverage: summary.coverage.as_ref().map(coverage),
         job: summary
             .job
             .as_ref()
-            .map(|job| job_timing(job, runner_os.unwrap_or_default())),
-        defer_comment: false,
+            .map(|job| job_timing(job, runner_os.unwrap_or_default(), defer_comment)),
+        defer_comment,
         head_sha: summary.head_sha.clone(),
     }
 }
 
-fn test_case(case: &TestCase) -> proto::TestCase {
+fn test_case(case: &TestCase, with_message: bool) -> proto::TestCase {
     let status = match case.status {
         TestStatus::Passed => proto::TestStatus::Passed,
         TestStatus::Failed => proto::TestStatus::Failed,
@@ -52,7 +59,12 @@ fn test_case(case: &TestCase) -> proto::TestCase {
         status: status.into(),
         duration_ms: case.duration_ms,
         retries: case.retries,
-        message: None,
+        // Only failed tests, as the comment lists them (ADR-0005).
+        message: case
+            .message
+            .as_deref()
+            .filter(|_| with_message && case.status == TestStatus::Failed)
+            .and_then(short_message),
     }
 }
 
@@ -77,7 +89,7 @@ fn coverage(summary: &CoverageSummary) -> proto::Coverage {
     }
 }
 
-fn job_timing(job: &JobTiming, runner_os: &str) -> proto::JobTiming {
+fn job_timing(job: &JobTiming, runner_os: &str, with_job_id: bool) -> proto::JobTiming {
     let cache_status = match job.cache_status {
         CacheStatus::Hit => proto::CacheStatus::Hit,
         CacheStatus::Partial => proto::CacheStatus::Partial,
@@ -97,8 +109,13 @@ fn job_timing(job: &JobTiming, runner_os: &str) -> proto::JobTiming {
         cache_restore_ms: job.cache_restore_ms,
         cache_save_ms: job.cache_save_ms,
         slowest_steps: job.slowest_steps.iter().map(step_timing).collect(),
-        job_id: None,
+        job_id: job.url.as_deref().filter(|_| with_job_id).and_then(job_id),
     }
+}
+
+/// The job ID at the end of a job page URL, `.../actions/runs/<run>/job/<id>`.
+fn job_id(url: &str) -> Option<u64> {
+    url.rsplit_once("/job/")?.1.parse().ok()
 }
 
 fn step_timing(step: &StepTiming) -> proto::StepTiming {
@@ -311,7 +328,7 @@ mod tests {
             TestCase::new("core", "ignored", TestStatus::Skipped),
         ];
 
-        let request = request(&summary, &cases, Some(12), Some("Linux"));
+        let request = request(&summary, &cases, Some(12), Some("Linux"), false);
         assert_eq!(
             request,
             proto::IngestRequest {
@@ -379,13 +396,54 @@ mod tests {
     }
 
     #[test]
+    fn a_deferring_request_carries_failure_messages_and_the_job_id() {
+        let mut summary = JobSummary::new("test", "rust");
+        summary.job = Some(JobTiming {
+            url: Some("https://github.com/o/r/actions/runs/42/job/7".into()),
+            ..JobTiming::default()
+        });
+        let mut failed = TestCase::new("core", "breaks", TestStatus::Failed);
+        failed.message = Some("\n  assertion failed\nat src/lib.rs:3".into());
+        let mut passed = TestCase::new("core", "retried", TestStatus::Passed);
+        passed.message = Some("flaked once".into());
+        let cases = [failed, passed];
+
+        let deferred = request(&summary, &cases, Some(3), None, true);
+        assert!(deferred.defer_comment);
+        assert_eq!(
+            deferred
+                .tests
+                .iter()
+                .map(|t| t.message.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("assertion failed"), None]
+        );
+        assert_eq!(deferred.job.unwrap().job_id, Some(7));
+
+        let kept = request(&summary, &cases, Some(3), None, false);
+        assert!(!kept.defer_comment);
+        assert!(kept.tests.iter().all(|t| t.message.is_none()));
+        assert_eq!(kept.job.unwrap().job_id, None);
+    }
+
+    #[test]
+    fn the_job_id_comes_from_the_job_page_url() {
+        assert_eq!(
+            job_id("https://github.com/o/r/actions/runs/42/job/7"),
+            Some(7)
+        );
+        assert_eq!(job_id("https://github.com/o/r/actions/runs/42"), None);
+        assert_eq!(job_id("https://github.com/o/r/actions/runs/42/job/x"), None);
+    }
+
+    #[test]
     fn cache_statuses_map_to_the_contract() {
         let status = |cache_status| {
             let job = JobTiming {
                 cache_status,
                 ..JobTiming::default()
             };
-            job_timing(&job, "").cache_status
+            job_timing(&job, "", false).cache_status
         };
         assert_eq!(status(CacheStatus::Hit), proto::CacheStatus::Hit as i32);
         assert_eq!(status(CacheStatus::Miss), proto::CacheStatus::Miss as i32);
@@ -398,7 +456,7 @@ mod tests {
     #[test]
     fn request_without_tests_coverage_or_timing() {
         let summary = JobSummary::new("lint", "lint");
-        let request = request(&summary, &[], None, None);
+        let request = request(&summary, &[], None, None, false);
         assert!(request.tests.is_empty());
         assert_eq!(request.coverage, None);
         assert_eq!(request.job, None);

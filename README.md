@@ -119,8 +119,8 @@ steps:
 ```
 
 The upload contains each test's suite, name, status, duration, and retry
-count, the coverage totals, and the job timing; never failure messages or
-source code (see [ADR-0003](./adr/0003-public-ingest-contract.md) and
+count, the coverage totals, and the job timing; never source code (see
+[ADR-0003](./adr/0003-public-ingest-contract.md) and
 [ADR-0004](./adr/0004-ingest-client.md)). Ingest is off by default, is
 skipped for pull requests from forks (GitHub issues them no OIDC token), and
 never fails the job: failures and errors become warnings. The `barnacle ingest`
@@ -131,6 +131,15 @@ as flaky from its history, for example `known flaky: 4 flaky failures in 20 runs
 API remembers a flaky test for 90 days after it was last classified flaky, so
 a test it knows only from that memory shows
 `known flaky: last flaky on 2026-11-30`.
+
+When the org also grants the Barnacle App Pull requests write, the App writes
+the PR comment instead of each job, so jobs that finish at the same time no longer
+race to update it ([ADR-0005](./adr/0005-app-owned-pr-comment.md)). A job that
+leaves the comment to the App also uploads the first line of each failed
+test's message and its job ID, which the App comment shows. The App removes
+the jobs' earlier comment once every job of a push leaves the comment to it.
+Until the org approves the permission, jobs write the comment as before and log
+a notice.
 
 ## Reading the coverage column
 
