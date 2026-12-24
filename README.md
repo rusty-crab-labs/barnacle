@@ -214,7 +214,9 @@ barnacle/
   action.yml               # Composite GitHub Action entrypoint
   crates/
     barnacle_core/         # Pure parsers and data models (zero I/O, zero presentation)
-    barnacle_cli/          # `barnacle` CLI, GitHub API client, and GFM AST renderer
+    barnacle_proto/        # Public ingest contract (protobuf messages)
+    barnacle_report/       # PR comment layout and GFM AST renderer (zero I/O)
+    barnacle_cli/          # `barnacle` CLI, GitHub API client, and ingest client
   adr/                     # Architecture Decision Records
   docs/                    # User and integration documentation
   runbooks/                # Operational runbooks
