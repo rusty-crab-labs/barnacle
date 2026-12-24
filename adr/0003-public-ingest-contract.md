@@ -5,10 +5,10 @@
 
 ## Context
 
-The hosted Barnacle control plane (`rusty-crab-labs/barnacle-hq`, private)
-stores CI history. A repository opts in by installing the Barnacle GitHub App;
-from then on each job that runs the Action sends its results to
-`POST /v1/ingest`, authenticated by a GitHub Actions OIDC token.
+The hosted Barnacle control plane stores CI history. A repository opts in by
+installing the Barnacle GitHub App; from then on each job that runs the
+Action sends its results to `POST /v1/ingest`, authenticated by a GitHub
+Actions OIDC token.
 
 The CLI is the client, so the request format has to be buildable from this
 public repository. Users pin the Action to a major version (`@v1`), so old
