@@ -7,9 +7,11 @@ versioned_files = [
   "Cargo.toml",
   { path = "Cargo.toml", dependency = "barnacle_core" },
   { path = "Cargo.toml", dependency = "barnacle_proto" },
+  { path = "Cargo.toml", dependency = "barnacle_report" },
   { path = "Cargo.lock", dependency = "barnacle_cli" },
   { path = "Cargo.lock", dependency = "barnacle_core" },
   { path = "Cargo.lock", dependency = "barnacle_proto" },
+  { path = "Cargo.lock", dependency = "barnacle_report" },
 ]
 changelog = "CHANGELOG.md"
 

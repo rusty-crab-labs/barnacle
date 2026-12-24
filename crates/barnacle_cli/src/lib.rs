@@ -1,6 +1,5 @@
 pub mod github;
 pub mod ingest;
-pub mod markdown;
 pub mod report;
 
 use std::collections::BTreeSet;

@@ -241,7 +241,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')"
-          for crate in barnacle_core barnacle_proto barnacle_cli; do
+          for crate in barnacle_core barnacle_proto barnacle_report barnacle_cli; do
             echo "::group::publish $crate v$version"
             if curl -sf -H 'User-Agent: barnacle-release (github.com/rusty-crab-labs/barnacle)' \
                 "https://crates.io/api/v1/crates/${crate}/${version}" >/dev/null; then

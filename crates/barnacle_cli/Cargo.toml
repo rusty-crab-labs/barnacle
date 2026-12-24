@@ -29,6 +29,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 barnacle_core.workspace = true
 barnacle_proto.workspace = true
+barnacle_report.workspace = true
 base64.workspace = true
 clap.workspace = true
 flate2.workspace = true

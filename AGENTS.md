@@ -12,8 +12,10 @@ Actions job timings into multi-job sticky pull request summaries.
 
 - `crates/barnacle_core`: pure parsers and data models (`JobSummary`, etc.) with
   zero filesystem I/O, network I/O, or presentation code.
-- `crates/barnacle_cli`: `barnacle` CLI binary, GitHub REST client, GFM AST
-  renderer, and deflate-compressed sticky comment state merging.
+- `crates/barnacle_report`: Markdown layout of summaries (view model, value
+  formatting, GFM block AST), with no I/O and no dependency on the parsers.
+- `crates/barnacle_cli`: `barnacle` CLI binary, GitHub REST client, building
+  the summary view, and deflate-compressed sticky comment state merging.
 - `proto/`: Protobuf schemas (`buf`) for the control-plane ingest API, the
   source of truth for `crates/barnacle_proto`.
 - `crates/barnacle_proto`: Rust types generated from `proto/` with `buf generate`.

@@ -93,6 +93,7 @@ dependencies = [
  "anyhow",
  "barnacle_core",
  "barnacle_proto",
+ "barnacle_report",
  "base64",
  "clap",
  "flate2",
@@ -122,6 +123,10 @@ dependencies = [
  "prost",
  "prost-types",
 ]
+
+[[package]]
+name = "barnacle_report"
+version = "0.1.18"
 
 [[package]]
 name = "base64"
