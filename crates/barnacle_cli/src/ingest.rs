@@ -35,6 +35,7 @@ pub fn request(
             .job
             .as_ref()
             .map(|job| job_timing(job, runner_os.unwrap_or_default())),
+        defer_comment: false,
     }
 }
 
@@ -50,6 +51,7 @@ fn test_case(case: &TestCase) -> proto::TestCase {
         status: status.into(),
         duration_ms: case.duration_ms,
         retries: case.retries,
+        message: None,
     }
 }
 
@@ -94,6 +96,7 @@ fn job_timing(job: &JobTiming, runner_os: &str) -> proto::JobTiming {
         cache_restore_ms: job.cache_restore_ms,
         cache_save_ms: job.cache_save_ms,
         slowest_steps: job.slowest_steps.iter().map(step_timing).collect(),
+        job_id: None,
     }
 }
 
@@ -320,6 +323,7 @@ mod tests {
                         status: proto::TestStatus::Passed.into(),
                         duration_ms: 40,
                         retries: 2,
+                        message: None,
                     },
                     proto::TestCase {
                         suite: "core".into(),
@@ -327,6 +331,7 @@ mod tests {
                         status: proto::TestStatus::Failed.into(),
                         duration_ms: 0,
                         retries: 0,
+                        message: None,
                     },
                     proto::TestCase {
                         suite: "core".into(),
@@ -334,6 +339,7 @@ mod tests {
                         status: proto::TestStatus::Skipped.into(),
                         duration_ms: 0,
                         retries: 0,
+                        message: None,
                     },
                 ],
                 coverage: Some(proto::Coverage {
@@ -362,7 +368,9 @@ mod tests {
                         duration_ms: 60_000,
                         conclusion: Some("success".into()),
                     }],
+                    job_id: None,
                 }),
+                defer_comment: false,
             }
         );
     }
@@ -553,6 +561,7 @@ mod tests {
                 runs: 9,
                 last_flaky_at: None,
             }],
+            comment_writer: proto::CommentWriter::Unspecified.into(),
         };
         assert_eq!(
             describe(&response),

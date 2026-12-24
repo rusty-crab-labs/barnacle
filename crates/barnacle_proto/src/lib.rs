@@ -35,7 +35,9 @@ mod tests {
                 status: TestStatus::Passed.into(),
                 duration_ms: 12,
                 retries: 1,
+                message: None,
             }],
+            defer_comment: true,
             ..Default::default()
         };
         let decoded = IngestRequest::decode(request.encode_to_vec().as_slice()).unwrap();

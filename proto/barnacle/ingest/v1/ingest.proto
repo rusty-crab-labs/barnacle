@@ -23,6 +23,9 @@ message IngestRequest {
   Coverage coverage = 5;
   // Job timing and cache signals; unset when timings were not collected.
   JobTiming job = 6;
+  // Set when the job would write the PR comment and leaves it to the
+  // Barnacle App; the response says who writes it.
+  bool defer_comment = 7;
 }
 
 message TestCase {
@@ -33,6 +36,9 @@ message TestCase {
   // Attempts before the final status within this run; 0 when the first
   // attempt decided it.
   uint32 retries = 5;
+  // First line of the failure message, at most 300 characters. Sent only
+  // for failed tests, and only when the request sets `defer_comment`.
+  optional string message = 6;
 }
 
 enum TestStatus {
@@ -79,6 +85,8 @@ message JobTiming {
   uint64 cache_save_ms = 9;
   // Slowest steps, longest first.
   repeated StepTiming slowest_steps = 10;
+  // GitHub job ID, for the job link in the PR comment.
+  optional uint64 job_id = 11;
 }
 
 enum CacheStatus {
@@ -106,6 +114,19 @@ message IngestResponse {
   CoverageBaseline coverage = 2;
   // Tests from this job that are currently classified as flaky.
   repeated FlakyTest flaky_tests = 3;
+  // Who writes the PR comment for this job.
+  CommentWriter comment_writer = 4;
+}
+
+enum CommentWriter {
+  // The CLI writes the comment: the request did not defer it, or the API
+  // predates this field.
+  COMMENT_WRITER_UNSPECIFIED = 0;
+  // The Barnacle App writes the comment; the CLI does not.
+  COMMENT_WRITER_APP = 1;
+  // The CLI writes the comment because the Barnacle App lacks Pull requests
+  // write on the repository.
+  COMMENT_WRITER_CLI_PERMISSION_MISSING = 2;
 }
 
 message DurationBaseline {

@@ -26,6 +26,10 @@ pub struct IngestRequest {
     /// Job timing and cache signals; unset when timings were not collected.
     #[prost(message, optional, tag="6")]
     pub job: ::core::option::Option<JobTiming>,
+    /// Set when the job would write the PR comment and leaves it to the
+    /// Barnacle App; the response says who writes it.
+    #[prost(bool, tag="7")]
+    pub defer_comment: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct TestCase {
@@ -41,6 +45,10 @@ pub struct TestCase {
     /// attempt decided it.
     #[prost(uint32, tag="5")]
     pub retries: u32,
+    /// First line of the failure message, at most 300 characters. Sent only
+    /// for failed tests, and only when the request sets `defer_comment`.
+    #[prost(string, optional, tag="6")]
+    pub message: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Coverage {
@@ -88,6 +96,9 @@ pub struct JobTiming {
     /// Slowest steps, longest first.
     #[prost(message, repeated, tag="10")]
     pub slowest_steps: ::prost::alloc::vec::Vec<StepTiming>,
+    /// GitHub job ID, for the job link in the PR comment.
+    #[prost(uint64, optional, tag="11")]
+    pub job_id: ::core::option::Option<u64>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct StepTiming {
@@ -112,6 +123,9 @@ pub struct IngestResponse {
     /// Tests from this job that are currently classified as flaky.
     #[prost(message, repeated, tag="3")]
     pub flaky_tests: ::prost::alloc::vec::Vec<FlakyTest>,
+    /// Who writes the PR comment for this job.
+    #[prost(enumeration="CommentWriter", tag="4")]
+    pub comment_writer: i32,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DurationBaseline {
@@ -246,6 +260,40 @@ impl CacheStatus {
             "CACHE_STATUS_HIT" => Some(Self::Hit),
             "CACHE_STATUS_PARTIAL" => Some(Self::Partial),
             "CACHE_STATUS_MISS" => Some(Self::Miss),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum CommentWriter {
+    /// The CLI writes the comment: the request did not defer it, or the API
+    /// predates this field.
+    Unspecified = 0,
+    /// The Barnacle App writes the comment; the CLI does not.
+    App = 1,
+    /// The CLI writes the comment because the Barnacle App lacks Pull requests
+    /// write on the repository.
+    CliPermissionMissing = 2,
+}
+impl CommentWriter {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "COMMENT_WRITER_UNSPECIFIED",
+            Self::App => "COMMENT_WRITER_APP",
+            Self::CliPermissionMissing => "COMMENT_WRITER_CLI_PERMISSION_MISSING",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "COMMENT_WRITER_UNSPECIFIED" => Some(Self::Unspecified),
+            "COMMENT_WRITER_APP" => Some(Self::App),
+            "COMMENT_WRITER_CLI_PERMISSION_MISSING" => Some(Self::CliPermissionMissing),
             _ => None,
         }
     }
