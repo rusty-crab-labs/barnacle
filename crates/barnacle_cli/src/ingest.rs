@@ -36,6 +36,7 @@ pub fn request(
             .as_ref()
             .map(|job| job_timing(job, runner_os.unwrap_or_default())),
         defer_comment: false,
+        head_sha: summary.head_sha.clone(),
     }
 }
 
@@ -271,6 +272,7 @@ mod tests {
     #[test]
     fn request_carries_every_case_and_the_job() {
         let mut summary = JobSummary::new("Test (ubuntu-latest)", "rust");
+        summary.head_sha = Some("0123abc".into());
         summary.coverage = Some(CoverageSummary {
             formats: vec![
                 CoverageFormat::Lcov,
@@ -371,6 +373,7 @@ mod tests {
                     job_id: None,
                 }),
                 defer_comment: false,
+                head_sha: Some("0123abc".into()),
             }
         );
     }
@@ -400,6 +403,7 @@ mod tests {
         assert_eq!(request.coverage, None);
         assert_eq!(request.job, None);
         assert_eq!(request.pr_number, None);
+        assert_eq!(request.head_sha, None);
     }
 
     #[test]

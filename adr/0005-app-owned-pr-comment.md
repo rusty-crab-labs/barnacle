@@ -60,6 +60,9 @@ Additive fields in `barnacle.ingest.v1`:
 message IngestRequest {
   // Set when the job would write the PR comment and leaves it to the App.
   bool defer_comment = 7;
+  // The pull request's head commit, which the OIDC token does not carry
+  // (it has the merge commit), so the App groups and links by it.
+  optional string head_sha = 8;
 }
 
 message TestCase {

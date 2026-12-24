@@ -30,6 +30,10 @@ pub struct IngestRequest {
     /// Barnacle App; the response says who writes it.
     #[prost(bool, tag="7")]
     pub defer_comment: bool,
+    /// Commit the job ran on: the pull request's head commit, not the merge
+    /// commit in the token. Unset when the CLI could not tell.
+    #[prost(string, optional, tag="8")]
+    pub head_sha: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct TestCase {
