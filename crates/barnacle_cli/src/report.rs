@@ -655,6 +655,14 @@ mod tests {
     }
 
     #[test]
+    fn maps_every_cache_status() {
+        assert_eq!(cache_label(CacheStatus::Hit), Cache::Hit);
+        assert_eq!(cache_label(CacheStatus::Partial), Cache::Partial);
+        assert_eq!(cache_label(CacheStatus::Miss), Cache::Miss);
+        assert_eq!(cache_label(CacheStatus::Unknown), Cache::Unknown);
+    }
+
+    #[test]
     fn compacts_oversized_state_and_formats_cache_variants() {
         let mut jobs = Vec::new();
         for idx in 0..80 {
