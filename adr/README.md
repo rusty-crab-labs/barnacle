@@ -10,3 +10,4 @@ Significant architectural decisions are recorded here using the
 - [0002](./0002-coverage-merge-granularity.md) - Coverage merge granularity
 - [0003](./0003-public-ingest-contract.md) - Public Protobuf ingest contract
 - [0004](./0004-ingest-client.md) - Ingest client
+- [0005](./0005-app-owned-pr-comment.md) - The App owns the PR comment
