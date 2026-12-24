@@ -5,12 +5,10 @@
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 
-use barnacle_core::model::{
-    CacheStatus, JobSummary, KnownFlaky, SCHEMA_VERSION, SLOWEST_TESTS, TestRef,
-};
+use barnacle_core::model::{CacheStatus, JobSummary, KnownFlaky, SCHEMA_VERSION, TestRef};
 use barnacle_report::format::{self, Cache};
 use barnacle_report::markdown::Block;
-use barnacle_report::{CommitMeta, JobRow, JobSteps, ListedTest, SummaryView, TotalsRow};
+use barnacle_report::{JobResult, LineCoverage, SummaryView, TestEntry, TestResults, Timing};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use flate2::Compression;
@@ -38,219 +36,54 @@ struct EmbeddedState {
 
 /// The view of `jobs`, the same for the step summary and the PR comment.
 pub fn summary_view(jobs: &[JobSummary], repo_url: Option<&str>) -> SummaryView {
-    let base_url = repo_url
-        .map(|u| u.trim().trim_end_matches('/'))
-        .filter(|u| !u.is_empty());
+    let results: Vec<JobResult> = jobs.iter().map(job_result).collect();
+    barnacle_report::summary_view(&results, repo_url)
+}
 
-    let commit = jobs
-        .iter()
-        .find_map(|j| j.head_sha.as_deref())
-        .map(|sha| CommitMeta {
-            short_sha: sha.chars().take(7).collect(),
-            url: base_url.map(|u| format!("{u}/commit/{sha}")),
-        });
-
-    let mut rows = Vec::with_capacity(jobs.len());
-    let mut sum_passed = 0u64;
-    let mut sum_failed = 0u64;
-    let mut sum_skipped = 0u64;
-    let mut sum_flaky = 0u64;
-    let mut any_tests = false;
-
-    let mut cov_hit = 0u64;
-    let mut cov_all = 0u64;
-    let mut any_cov = false;
-
-    let mut sum_duration_ms = 0u64;
-    let mut any_duration = false;
-    // (earliest start, latest end) across timed jobs; None once any
-    // timed job lacks a start, since the span would then be a guess.
-    let mut span: Option<Option<(u64, u64)>> = None;
-    // A job kept from an earlier attempt of the same run (a rerun, or a
-    // comment update that lost a race) would stretch the span across
-    // both attempts, so only the newest attempt of each run counts.
-    let mut newest_attempt: BTreeMap<u64, u32> = BTreeMap::new();
-    for job in jobs {
-        if let (Some(run), Some(attempt)) = (job.run_id, job.run_attempt) {
-            let newest = newest_attempt.entry(run).or_insert(attempt);
-            *newest = (*newest).max(attempt);
-        }
-    }
-    let is_stale = |job: &JobSummary| match (job.run_id, job.run_attempt) {
-        (Some(run), Some(attempt)) => newest_attempt.get(&run).is_some_and(|&n| attempt < n),
-        _ => false,
-    };
-
-    let mut failures = Vec::new();
-    let mut flaky = Vec::new();
-    let mut slowest_raw: Vec<(&JobSummary, &TestRef)> = Vec::new();
-    let mut slowest_steps = Vec::new();
-
-    for job in jobs {
-        let tests = match &job.tests {
-            Some(t) => {
-                any_tests = true;
-                sum_passed += t.passed;
-                sum_failed += t.failed;
-                sum_skipped += t.skipped;
-                sum_flaky += t.flaky;
-                failures.extend(t.failures.iter().map(|item| (job, item)));
-                flaky.extend(t.flaky_tests.iter().map(|item| (job, item)));
-                for item in &t.slowest {
-                    slowest_raw.push((job, item));
-                }
-                format::tests_summary(t.passed, t.failed, t.skipped, t.flaky)
-            }
-            None => "-".to_owned(),
-        };
-
-        let coverage = match &job.coverage {
-            Some(c) if c.lines_total > 0 => {
-                any_cov = true;
-                cov_hit += c.lines_covered;
-                cov_all += c.lines_total;
-                format::coverage(c.lines_covered, c.lines_total)
-            }
-            _ => "-".to_owned(),
-        };
-
-        let duration = match &job.job {
-            Some(j) if j.duration_ms > 0 => {
-                any_duration = true;
-                sum_duration_ms += j.duration_ms;
-                if !is_stale(job) {
-                    span = Some(span.unwrap_or(Some((u64::MAX, 0))).and_then(|(lo, hi)| {
-                        let start = j.started_at_ms?;
-                        let end = start.saturating_add(j.duration_ms);
-                        Some((lo.min(start), hi.max(end)))
-                    }));
-                }
-                format::duration(j.duration_ms)
-            }
-            _ => match &job.tests {
-                Some(t) if t.duration_ms > 0 => {
-                    format!("{} (tests)", format::duration(t.duration_ms))
-                }
-                _ => "-".to_owned(),
-            },
-        };
-
-        let cache = match &job.job {
-            Some(j) => format::cache(
-                cache_label(j.cache_status),
-                j.cache_restore_ms,
-                j.cache_save_ms,
-            ),
-            None => "-".to_owned(),
-        };
-
-        if let Some(timing) = &job.job
-            && !timing.slowest_steps.is_empty()
-        {
-            slowest_steps.push(JobSteps {
-                job_name: job.job_name.clone(),
-                steps: timing
-                    .slowest_steps
-                    .iter()
-                    .map(|s| (s.name.clone(), format::duration(s.duration_ms)))
-                    .collect(),
-            });
-        }
-
-        let url = job
-            .job
-            .as_ref()
-            .and_then(|j| j.url.clone())
-            .filter(|u| !u.is_empty())
-            .or_else(|| match (base_url, job.run_id) {
-                (Some(base), Some(run_id)) => Some(format!("{base}/actions/runs/{run_id}")),
-                _ => None,
-            });
-
-        rows.push(JobRow {
-            job_name: job.job_name.clone(),
-            flag: job.flag.clone(),
-            tests,
-            coverage,
-            duration,
-            cache,
-            url,
-        });
-    }
-
-    slowest_raw.sort_by(|a, b| {
-        b.1.duration_ms
-            .cmp(&a.1.duration_ms)
-            .then_with(|| a.1.name.cmp(&b.1.name))
-    });
-    let multi_job = jobs.len() > 1;
-    let mut slowest_tests = group_by_test(slowest_raw, multi_job, false);
-    slowest_tests.truncate(SLOWEST_TESTS);
-
-    let totals = (jobs.len() > 1).then(|| TotalsRow {
-        job_count: jobs.len(),
-        tests: any_tests
-            .then(|| format::tests_summary(sum_passed, sum_failed, sum_skipped, sum_flaky)),
-        coverage: any_cov.then(|| format::coverage(cov_hit, cov_all)),
-        compute: any_duration.then(|| format::duration(sum_duration_ms)),
-        wall: span.flatten().map(|(lo, hi)| format::duration(hi - lo)),
-    });
-
-    let omitted_failures = sum_failed.saturating_sub(failures.len() as u64);
-    let failures = group_by_test(failures, multi_job, true);
-    let flaky = group_by_test(flaky, multi_job, false);
-
-    SummaryView {
-        commit,
-        rows,
-        totals,
-        total_failed: sum_failed,
-        failures,
-        omitted_failures,
-        total_flaky: sum_flaky,
-        flaky,
-        slowest_tests,
-        slowest_steps,
+fn job_result(job: &JobSummary) -> JobResult {
+    JobResult {
+        job_name: job.job_name.clone(),
+        flag: job.flag.clone(),
+        head_sha: job.head_sha.clone(),
+        run_id: job.run_id,
+        run_attempt: job.run_attempt,
+        tests: job.tests.as_ref().map(|t| TestResults {
+            passed: t.passed,
+            failed: t.failed,
+            skipped: t.skipped,
+            flaky: t.flaky,
+            duration_ms: t.duration_ms,
+            failures: t.failures.iter().map(test_entry).collect(),
+            flaky_tests: t.flaky_tests.iter().map(test_entry).collect(),
+            slowest: t.slowest.iter().map(test_entry).collect(),
+        }),
+        coverage: job.coverage.as_ref().map(|c| LineCoverage {
+            covered: c.lines_covered,
+            total: c.lines_total,
+        }),
+        timing: job.job.as_ref().map(|j| Timing {
+            duration_ms: j.duration_ms,
+            started_at_ms: j.started_at_ms,
+            cache: cache_label(j.cache_status),
+            cache_restore_ms: j.cache_restore_ms,
+            cache_save_ms: j.cache_save_ms,
+            slowest_steps: j
+                .slowest_steps
+                .iter()
+                .map(|s| (s.name.clone(), s.duration_ms))
+                .collect(),
+            url: j.url.clone(),
+        }),
     }
 }
 
-/// Lists each test once per flag and flaky verdict, with every job that
-/// reported it; the verdict is per job, so a test the API marks in one job
-/// only gets a bullet of its own there. The first occurrence keeps its
-/// duration and message, so callers order `items` by priority (slowest
-/// first for the slowest list).
-fn group_by_test(
-    items: Vec<(&JobSummary, &TestRef)>,
-    name_jobs: bool,
-    include_message: bool,
-) -> Vec<ListedTest> {
-    let mut listed: Vec<ListedTest> = Vec::new();
-    for (job, r) in items {
-        let name = r.display_name();
-        let known_flaky = r.known_flaky.as_ref().and_then(known_flaky_note);
-        let index = match listed
-            .iter()
-            .position(|t| t.flag == job.flag && t.name == name && t.known_flaky == known_flaky)
-        {
-            Some(index) => index,
-            None => {
-                listed.push(ListedTest {
-                    flag: job.flag.clone(),
-                    name,
-                    jobs: Vec::new(),
-                    duration: (r.duration_ms > 0).then(|| format::duration(r.duration_ms)),
-                    message: include_message.then(|| r.message.clone()).flatten(),
-                    known_flaky,
-                });
-                listed.len() - 1
-            }
-        };
-        let jobs = &mut listed[index].jobs;
-        if name_jobs && !jobs.contains(&job.job_name) {
-            jobs.push(job.job_name.clone());
-        }
+fn test_entry(test: &TestRef) -> TestEntry {
+    TestEntry {
+        name: test.display_name(),
+        duration_ms: test.duration_ms,
+        message: test.message.clone(),
+        known_flaky: test.known_flaky.as_ref().and_then(known_flaky_note),
     }
-    listed
 }
 
 fn known_flaky_note(verdict: &KnownFlaky) -> Option<String> {
@@ -652,6 +485,14 @@ mod tests {
         assert!(extract_summaries("<!-- barnacle:state:z1:not-base64!!! -->").is_empty());
         assert!(extract_summaries("<!-- barnacle:state:z1:AAAA -->").is_empty());
         assert!(render_markdown(&[], None).contains("_No job summaries recorded._"));
+    }
+
+    #[test]
+    fn lists_as_many_slowest_tests_as_a_summary_keeps() {
+        assert_eq!(
+            barnacle_core::model::SLOWEST_TESTS,
+            barnacle_report::SLOWEST_TESTS
+        );
     }
 
     #[test]

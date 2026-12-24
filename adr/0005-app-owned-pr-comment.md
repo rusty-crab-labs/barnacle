@@ -97,6 +97,8 @@ We will move the Markdown step of the comment into a new public crate,
 
 - the block AST and its escaping (`markdown.rs`);
 - `SummaryView`, its row and list types, and `to_document`;
+- the builder of the view, `summary_view`, from plain job results
+  (`JobResult`): totals, wall time, and tests grouped across jobs;
 - the value formatting: durations, coverage, test counts, cache status.
 
 It has no I/O and no dependency on `barnacle_core` or `barnacle_proto`, so
@@ -106,8 +108,8 @@ its marker and embedded state and the App uses its own marker without state.
 Sections only the control plane can fill, such as duration and coverage baselines and
 the jobs that still write their own comment, are optional fields of the view.
 
-`barnacle_cli` keeps building the view from `JobSummary` (as a function, since
-the view type moves to another crate), the state encoding, and the merging.
+`barnacle_cli` converts `JobSummary` values to `JobResult` and keeps the
+state encoding and the merging; the control plane converts its stored rows.
 This amends ADR-0001: presentation lives in `barnacle_report`, and
 `barnacle_cli` keeps the comment I/O and state.
 
