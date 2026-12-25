@@ -390,7 +390,7 @@ impl JobSummary {
 }
 
 pub fn ratio(covered: u64, total: u64) -> Option<f64> {
-    (total > 0).then(|| covered as f64 * 100.0 / total as f64)
+    (total > 0).then_some(covered as f64 * 100.0 / total as f64)
 }
 
 pub fn seconds_to_ms(seconds: f64) -> u64 {
