@@ -562,17 +562,17 @@ mod tests {
 
     #[test]
     fn token_request_rejects_error_statuses() {
-        let (base, answered) = serve(every_attempt("500 Internal Server Error", b"boom"));
+        let (base, received) = serve(every_attempt("500 Internal Server Error", b"boom"));
         let err = client("https://api.example")
             .id_token(&token_source(&base))
             .unwrap_err();
         assert_eq!(err.to_string(), "OIDC token request returned HTTP 500");
-        assert_eq!(answered.load(Ordering::SeqCst), 3);
+        assert_eq!(received.load(Ordering::SeqCst), 3);
     }
 
     #[test]
     fn token_request_retries_a_server_error() {
-        let (base, answered) = serve(vec![
+        let (base, received) = serve(vec![
             Reply::new("502 Bad Gateway", ""),
             Reply::new("200 OK", r#"{"value":"jwt"}"#),
         ]);
@@ -580,7 +580,7 @@ mod tests {
             .id_token(&token_source(&base))
             .unwrap();
         assert_eq!(token, "jwt");
-        assert_eq!(answered.load(Ordering::SeqCst), 2);
+        assert_eq!(received.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -600,7 +600,7 @@ mod tests {
 
     #[test]
     fn upload_retries_server_errors_and_rate_limits() {
-        let (base, answered) = serve(vec![
+        let (base, received) = serve(vec![
             Reply::new("503 Service Unavailable", ""),
             Reply::new("429 Too Many Requests", "").with_headers("Retry-After: 0\r\n"),
             Reply::new("200 OK", proto::IngestResponse::default().encode_to_vec()),
@@ -608,12 +608,12 @@ mod tests {
         client(&base)
             .upload("jwt", &proto::IngestRequest::default())
             .unwrap();
-        assert_eq!(answered.load(Ordering::SeqCst), 3);
+        assert_eq!(received.load(Ordering::SeqCst), 3);
     }
 
     #[test]
     fn upload_does_not_retry_a_rejection() {
-        let (base, answered) = serve(vec![Reply::new("403 Forbidden", "no installation")]);
+        let (base, received) = serve(vec![Reply::new("403 Forbidden", "no installation")]);
         let err = client(&base)
             .upload("jwt", &proto::IngestRequest::default())
             .unwrap_err();
@@ -621,19 +621,19 @@ mod tests {
             err.to_string().contains("install the Barnacle GitHub App"),
             "{err}"
         );
-        assert_eq!(answered.load(Ordering::SeqCst), 1);
+        assert_eq!(received.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn upload_fails_at_once_on_a_long_rate_limit() {
-        let (base, answered) = serve(vec![
+        let (base, received) = serve(vec![
             Reply::new("429 Too Many Requests", "slow down").with_headers("Retry-After: 60\r\n"),
         ]);
         let err = Client::new(&base)
             .upload("jwt", &proto::IngestRequest::default())
             .unwrap_err();
         assert!(err.to_string().contains("HTTP 429"), "{err}");
-        assert_eq!(answered.load(Ordering::SeqCst), 1);
+        assert_eq!(received.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -795,12 +795,14 @@ mod tests {
     }
 
     /// Answers one request per reply, in order, on a loopback port; returns
-    /// the base URL and the number of requests answered so far.
+    /// the base URL and the number of requests received so far. A request
+    /// counts before its reply is written, so a client that has read a
+    /// reply always sees it counted.
     fn serve(replies: Vec<Reply>) -> (String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let answered = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&answered);
+        let received = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&received);
         thread::spawn(move || {
             for reply in replies {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -813,6 +815,7 @@ mod tests {
                     assert!(n > 0, "connection closed mid-request");
                     request.extend_from_slice(&chunk[..n]);
                 }
+                count.fetch_add(1, Ordering::SeqCst);
                 let head = format!(
                     "HTTP/1.1 {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     reply.status,
@@ -821,10 +824,9 @@ mod tests {
                 );
                 stream.write_all(head.as_bytes()).unwrap();
                 stream.write_all(&reply.body).unwrap();
-                count.fetch_add(1, Ordering::SeqCst);
             }
         });
-        (base, answered)
+        (base, received)
     }
 
     fn request_complete(request: &[u8]) -> bool {
