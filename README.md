@@ -11,6 +11,17 @@ Rust CLI (`barnacle`) and GitHub Action that summarizes CI test runs, code
 coverage, workflow job timings, and cache hits into a single multi-job sticky
 comment on pull requests.
 
+There are two ways to run it:
+
+- **The Action alone.** Each job writes its results into the sticky comment
+  through the GitHub API. Nothing is sent anywhere else.
+- **The Action with the Barnacle GitHub App** from
+  [barnacleci.dev](https://barnacleci.dev). Jobs also upload their results to
+  the hosted Barnacle API, which keeps history for duration, coverage, and
+  flaky-test baselines, and the App writes the PR comment itself, so parallel
+  jobs never race to update it. See
+  [Using the Barnacle App](#using-the-barnacle-app).
+
 ## What it looks like
 
 The sticky pull request comment, one row per job, with slowest tests and job
@@ -87,7 +98,9 @@ has no conditional update for comments, so two jobs that finish within about a
 second of each other can overwrite each other's results. To recover, each job
 waits 3 seconds after writing, reads the comment again, and writes it again
 if its results are missing. That makes the overwrite rare, but not
-impossible. For an exact comment, use a single downstream summary job (below).
+impossible. For an exact comment, use a single downstream summary job (below)
+or [the Barnacle App](#using-the-barnacle-app), which writes the comment
+itself.
 
 For large parallel build matrices, each job can write a `summary-out` artifact
 and a single downstream summary job can run `barnacle refresh` followed by
@@ -97,13 +110,13 @@ every job that has completed gets its exact duration and save-step time,
 replacing the lower-bound snapshot an in-job analyze records
 to avoid concurrent comment edits.
 
-## Uploading results to Barnacle (optional)
+## Using the Barnacle App
 
-With `ingest: true`, each job also uploads its results to the hosted Barnacle
-API, which keeps 14 days of history for duration, coverage, and flaky-test
-baselines. It needs the Barnacle GitHub App installed on the repository owner
-and `id-token: write`, which lets the job authenticate with a GitHub Actions
-OIDC token instead of a stored secret:
+Install the Barnacle GitHub App from [barnacleci.dev](https://barnacleci.dev)
+on the repository owner, then set `ingest: true` and grant `id-token: write`.
+Each job uploads its results to the hosted Barnacle API, which keeps 14 days
+of history for duration, coverage, and flaky-test baselines. The job
+authenticates with a GitHub Actions OIDC token instead of a stored secret:
 
 ```yaml
 permissions:
@@ -118,28 +131,49 @@ steps:
       ingest: true
 ```
 
-The upload contains each test's suite, name, status, duration, and retry
-count, the coverage totals, and the job timing; never source code (see
-[ADR-0003](./adr/0003-public-ingest-contract.md) and
-[ADR-0004](./adr/0004-ingest-client.md)). Ingest is off by default, is
-skipped for pull requests from forks (GitHub issues them no OIDC token), and
-never fails the job: failures and errors become warnings. The `barnacle ingest`
-subcommand does the same outside the Action.
+Ingest is off by default, is skipped for pull requests from forks (GitHub
+issues them no OIDC token), and never fails the job: failures and errors
+become warnings. The `barnacle ingest` subcommand does the same outside the
+Action.
 
-The PR comment then marks each failed or retried test that the API classifies
-as flaky from its history, for example `known flaky: 4 flaky failures in 20 runs`. The
-API remembers a flaky test for 90 days after it was last classified flaky, so
-a test it knows only from that memory shows
-`known flaky: last flaky on 2026-11-30`.
+### What a job uploads
 
-When the org also grants the Barnacle App Pull requests write, the App writes
-the PR comment instead of each job, so jobs that finish at the same time no longer
-race to update it ([ADR-0005](./adr/0005-app-owned-pr-comment.md)). A job that
-leaves the comment to the App also uploads the first line of each failed
-test's message and its job ID, which the App comment shows. The App removes
-the jobs' earlier comment once every job of a push leaves the comment to it.
-Until the org approves the permission, jobs write the comment as before and log
-a notice.
+Each test's suite, name, status, duration, and retry count, the coverage
+totals, the job timing, and the pull request's head commit; never source code
+(see [ADR-0003](./adr/0003-public-ingest-contract.md) and
+[ADR-0004](./adr/0004-ingest-client.md)). A job that leaves the PR comment to
+the App also uploads the first line of each failed test's message and the job
+ID, which the App comment shows
+([ADR-0005](./adr/0005-app-owned-pr-comment.md)).
+
+### Who writes the PR comment
+
+The App writes the comment when the org has granted it Pull requests read and
+write. An org that installed the App before it required that permission
+approves it from the App's installation settings on GitHub.
+
+- **With the permission,** each job uploads and logs
+  `barnacle: the Barnacle App writes the PR #N comment` instead of writing the
+  comment. A few seconds after the last upload, the App writes one
+  `<!-- barnacle:app-summary -->` comment, and it removes the jobs' earlier
+  `<!-- barnacle:summary -->` comment once every job of a push leaves the
+  comment to it.
+- **Without it,** each job writes the comment as before and logs a notice to
+  approve the permission.
+- **Jobs on an Action release before v0.2.1** keep writing their own comment.
+  The App comment names them; once they are upgraded, the pull request has
+  one comment.
+
+Only `barnacle run` with `comment` on leaves the comment to the App. A
+downstream `barnacle comment` job keeps writing the comment itself.
+
+### Flaky tests
+
+The PR comment marks each failed or retried test that the API classifies as
+flaky from its history, for example
+`known flaky: 4 flaky failures in 20 runs`. The API remembers a flaky test for
+90 days after it was last classified flaky, so a test it knows only from that
+memory shows `known flaky: last flaky on 2026-11-30`.
 
 ## Reading the coverage column
 
