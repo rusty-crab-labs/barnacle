@@ -74,6 +74,36 @@ pub fn duration(ms: u64) -> String {
     }
 }
 
+/// The change of a duration from its baseline, such as `+3.5s`; `None`
+/// when they are equal.
+pub fn duration_change(ms: u64, baseline_ms: u64) -> Option<String> {
+    match ms.cmp(&baseline_ms) {
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(format!("+{}", duration(ms - baseline_ms))),
+        std::cmp::Ordering::Less => Some(format!("-{}", duration(baseline_ms - ms))),
+    }
+}
+
+/// The change of line coverage from its baseline in percentage points, such
+/// as `-0.4 pts`; `None` when either has no lines or the change rounds to
+/// zero.
+pub fn coverage_change(covered: u64, total: u64, baseline: (u64, u64)) -> Option<String> {
+    let (base_covered, base_total) = baseline;
+    if total == 0 || base_total == 0 {
+        return None;
+    }
+    let pct = |covered: u64, total: u64| covered as f64 * 100.0 / total as f64;
+    let points = pct(covered, total) - pct(base_covered, base_total);
+    // Formatted as it rounds, so `-0.04` does not show as `-0.0`.
+    (points.abs() >= 0.05).then(|| format!("{points:+.1} pts"))
+}
+
+/// The Coverage cell with its change, such as `91.3% (42/46, -0.4 pts)`.
+pub fn coverage_with_change(covered: u64, total: u64, change: &str) -> String {
+    let pct = covered as f64 * 100.0 / total as f64;
+    format!("{pct:.1}% ({covered}/{total}, {change})")
+}
+
 /// The flaky verdict beside a test. A test known only from flaky memory has
 /// no runs in the window, so it shows when it was last flaky instead.
 pub fn known_flaky(flaky_failures: u32, runs: u32, last_flaky_on: Option<&str>) -> Option<String> {
@@ -121,12 +151,37 @@ mod tests {
     }
 
     #[test]
+    fn changes_are_signed_and_omitted_when_zero() {
+        assert_eq!(duration_change(27_000, 23_500).as_deref(), Some("+3.5s"));
+        assert_eq!(duration_change(60_000, 122_000).as_deref(), Some("-1m 02s"));
+        assert_eq!(duration_change(1_000, 1_250).as_deref(), Some("-250ms"));
+        assert_eq!(duration_change(1_000, 1_000), None);
+
+        assert_eq!(
+            coverage_change(42, 46, (91, 99)).as_deref(),
+            Some("-0.6 pts")
+        );
+        assert_eq!(
+            coverage_change(80, 100, (75, 100)).as_deref(),
+            Some("+5.0 pts")
+        );
+        // 80.00% against 80.04%: rounds to zero.
+        assert_eq!(coverage_change(80, 100, (2_001, 2_500)), None);
+        assert_eq!(coverage_change(80, 100, (0, 0)), None);
+        assert_eq!(coverage_change(0, 0, (80, 100)), None);
+    }
+
+    #[test]
     fn values_format_for_cells() {
         assert_eq!(duration(999), "999ms");
         assert_eq!(duration(1_500), "1.5s");
         assert_eq!(duration(65_000), "1m 05s");
         assert_eq!(coverage(90, 100), "90.0% (90/100)");
         assert_eq!(coverage(0, 0), "-");
+        assert_eq!(
+            coverage_with_change(42, 46, "-0.4 pts"),
+            "91.3% (42/46, -0.4 pts)"
+        );
         assert_eq!(tests_summary(3, 0, 0, 0), ":white_check_mark: 3 passed");
         assert_eq!(
             tests_summary(3, 0, 1, 1),

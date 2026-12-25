@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::format::{self, Cache};
+use crate::markdown::code;
 use crate::view::{CommitMeta, JobRow, JobSteps, ListedTest, SummaryView, TotalsRow};
 
 /// Slowest tests listed in a summary.
@@ -20,6 +21,22 @@ pub struct JobResult {
     pub tests: Option<TestResults>,
     pub coverage: Option<LineCoverage>,
     pub timing: Option<Timing>,
+    /// The default branch's values the job is compared with, when known.
+    pub baseline: Option<Baseline>,
+}
+
+/// A job's values on the default branch. Each value is compared only when
+/// the job reports it too.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Baseline {
+    /// The default branch, such as `main`.
+    pub branch: String,
+    /// The days the duration median covers.
+    pub window_days: u32,
+    /// The median duration, measured the same way as the job's
+    /// [`Timing::duration_ms`].
+    pub duration_ms: Option<u64>,
+    pub coverage: Option<LineCoverage>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -113,6 +130,8 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
         _ => false,
     };
 
+    // The first baseline a cell compares with, for the note under the table.
+    let mut compared: Option<&Baseline> = None;
     let mut failures = Vec::new();
     let mut flaky = Vec::new();
     let mut slowest_raw: Vec<(&JobResult, &TestEntry)> = Vec::new();
@@ -135,12 +154,22 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
             None => "-".to_owned(),
         };
 
+        let baseline = job.baseline.as_ref();
         let coverage = match &job.coverage {
             Some(c) if c.total > 0 => {
                 any_cov = true;
                 cov_hit += c.covered;
                 cov_all += c.total;
-                format::coverage(c.covered, c.total)
+                let change = baseline.and_then(|b| b.coverage).and_then(|b| {
+                    format::coverage_change(c.covered, c.total, (b.covered, b.total))
+                });
+                match change {
+                    Some(change) => {
+                        compared = compared.or(baseline);
+                        format::coverage_with_change(c.covered, c.total, &change)
+                    }
+                    None => format::coverage(c.covered, c.total),
+                }
             }
             _ => "-".to_owned(),
         };
@@ -156,7 +185,16 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
                         Some((lo.min(start), hi.max(end)))
                     }));
                 }
-                format::duration(j.duration_ms)
+                let change = baseline
+                    .and_then(|b| b.duration_ms)
+                    .and_then(|b| format::duration_change(j.duration_ms, b));
+                match change {
+                    Some(change) => {
+                        compared = compared.or(baseline);
+                        format!("{} ({change})", format::duration(j.duration_ms))
+                    }
+                    None => format::duration(j.duration_ms),
+                }
             }
             _ => match &job.tests {
                 Some(t) if t.duration_ms > 0 => {
@@ -227,11 +265,20 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
     let failures = group_by_test(failures, multi_job, true);
     let flaky = group_by_test(flaky, multi_job, false);
 
+    let baseline_note = compared.map(|b| {
+        format!(
+            "Changes compare with {}: the median duration over {} days and the latest coverage.",
+            code(&b.branch),
+            b.window_days
+        )
+    });
+
     SummaryView {
         commit,
         rows,
         totals,
         total_passed: any_tests.then_some(sum_passed),
+        baseline_note,
         total_failed: sum_failed,
         failed_jobs,
         failures,
@@ -324,7 +371,65 @@ mod tests {
                 slowest_steps: vec![("Run tests".to_owned(), 40_000)],
                 url: None,
             }),
+            baseline: None,
         }
+    }
+
+    fn baseline(duration_ms: Option<u64>, coverage: Option<(u64, u64)>) -> Option<Baseline> {
+        Some(Baseline {
+            branch: "main".to_owned(),
+            window_days: 14,
+            duration_ms,
+            coverage: coverage.map(|(covered, total)| LineCoverage { covered, total }),
+        })
+    }
+
+    #[test]
+    fn cells_show_the_change_from_the_baseline() {
+        let mut slower = job("a", 1, Some(0));
+        slower.baseline = baseline(Some(56_500), Some((52, 100)));
+        let mut same = job("b", 1, Some(0));
+        same.baseline = baseline(Some(60_000), Some((50, 100)));
+        let none = job("c", 1, Some(0));
+        let view = summary_view(&[slower, same, none], None);
+        assert_eq!(view.rows[0].duration, "1m 00s (+3.5s)");
+        assert_eq!(view.rows[0].coverage, "50.0% (50/100, -2.0 pts)");
+        assert_eq!(view.rows[1].duration, "1m 00s");
+        assert_eq!(view.rows[1].coverage, "50.0% (50/100)");
+        assert_eq!(view.rows[2].duration, "1m 00s");
+        assert_eq!(
+            view.baseline_note.as_deref(),
+            Some(
+                "Changes compare with `main`: the median duration over 14 days and the \
+                 latest coverage."
+            )
+        );
+        // The totals compare with nothing.
+        let totals = view.totals.unwrap();
+        assert_eq!(totals.coverage.as_deref(), Some("50.0% (150/300)"));
+        assert_eq!(totals.compute.as_deref(), Some("3m 00s"));
+    }
+
+    #[test]
+    fn no_change_means_no_note() {
+        let mut same = job("a", 1, Some(0));
+        same.baseline = baseline(Some(60_000), None);
+        let mut uncovered = job("b", 1, Some(0));
+        uncovered.coverage = None;
+        uncovered.timing = None;
+        uncovered.baseline = baseline(Some(1_000), Some((90, 100)));
+        let view = summary_view(&[same, uncovered], None);
+        assert_eq!(view.rows[1].coverage, "-");
+        assert_eq!(view.rows[1].duration, "-");
+        assert!(view.baseline_note.is_none());
+
+        // A coverage change alone is enough for the note.
+        let mut covered = job("a", 1, Some(0));
+        covered.baseline = baseline(None, Some((40, 100)));
+        let view = summary_view(&[covered], None);
+        assert_eq!(view.rows[0].duration, "1m 00s");
+        assert_eq!(view.rows[0].coverage, "50.0% (50/100, +10.0 pts)");
+        assert!(view.baseline_note.is_some());
     }
 
     #[test]

@@ -8,6 +8,6 @@ mod summary;
 mod view;
 
 pub use summary::{
-    JobResult, LineCoverage, SLOWEST_TESTS, TestEntry, TestResults, Timing, summary_view,
+    Baseline, JobResult, LineCoverage, SLOWEST_TESTS, TestEntry, TestResults, Timing, summary_view,
 };
 pub use view::{CommitMeta, JobRow, JobSteps, ListedTest, SummaryView, TotalsRow};

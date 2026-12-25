@@ -10,6 +10,9 @@ pub struct SummaryView {
     pub totals: Option<TotalsRow>,
     /// `None` when no job reported tests.
     pub total_passed: Option<u64>,
+    /// What the changes in the cells compare with; set when any cell shows
+    /// one.
+    pub baseline_note: Option<String>,
     pub total_failed: u64,
     /// Jobs with at least one failed test.
     pub failed_jobs: usize,
@@ -139,6 +142,9 @@ impl SummaryView {
             headers: vec!["Job", "Flag", "Tests", "Coverage", "Duration", "Cache"],
             rows: table_rows,
         });
+        if let Some(note) = &self.baseline_note {
+            doc.push(Block::Paragraph(note.clone()));
+        }
 
         if self.total_failed > 0 {
             doc.push(Block::Heading {
@@ -351,6 +357,7 @@ mod tests {
                 wall: None,
             }),
             total_passed: Some(4),
+            baseline_note: Some("Changes compare with `main`.".into()),
             total_failed: 3,
             failed_jobs: 2,
             failures: vec![ListedTest {
@@ -374,7 +381,7 @@ mod tests {
         let md = view.to_document("m").render();
         for part in [
             "Commit: `abc1234`\n\n> [!CAUTION]\n> **3 tests failed** in 2 jobs\n\n| Job |",
-            "| **Total (2 jobs)** | - | - | - | - | - |",
+            "| **Total (2 jobs)** | - | - | - | - | - |\n\nChanges compare with `main`.\n",
             "- `[rust]` `breaks` (450ms) in `a`, `b` - known flaky: last flaky on 2026-11-30 \
              - `boom`",
             "- _(2 more failed tests omitted)_",
