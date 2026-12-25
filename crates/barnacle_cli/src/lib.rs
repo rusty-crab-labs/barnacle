@@ -1,6 +1,7 @@
 pub mod github;
 pub mod ingest;
 pub mod report;
+mod retry;
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;

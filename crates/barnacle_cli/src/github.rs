@@ -1,7 +1,7 @@
 //! Thin GitHub REST API client for reading workflow job timings and
 //! maintaining a single sticky PR comment.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use barnacle_core::github_jobs::{JobLookup, analyze_jobs_json};
@@ -9,6 +9,7 @@ use barnacle_core::model::{JobSummary, JobTiming};
 use serde::Deserialize;
 
 use crate::report::{COMMENT_MARKER, extract_summaries, merge_summaries, render_sticky_comment};
+use crate::retry::{self, Failure, Policy};
 
 const API_VERSION: &str = "2022-11-28";
 const USER_AGENT: &str = concat!("barnacle/", env!("CARGO_PKG_VERSION"));
@@ -19,20 +20,21 @@ const PER_PAGE: usize = 100;
 const MAX_COMMENT_PAGES: usize = 100;
 /// Rewrites allowed when a check finds this job's results missing.
 const VERIFY_ROUNDS: usize = 3;
-const MAX_RETRIES: u32 = 3;
 /// GitHub documents a wait of at least a minute after a secondary rate
 /// limit that names no wait. A longer named wait fails the request instead,
 /// so one call adds at most a few minutes to the job.
-const MAX_WAIT: Duration = Duration::from_secs(60);
-const BACKOFF: Duration = Duration::from_secs(1);
+const RETRY: Policy = Policy {
+    max_retries: 3,
+    backoff: Duration::from_secs(1),
+    max_wait: Duration::from_secs(60),
+};
 
 pub struct GitHubClient {
     agent: ureq::Agent,
     api_url: String,
     token: String,
     verify_delay: Option<Duration>,
-    backoff: Duration,
-    max_wait: Duration,
+    retry: Policy,
 }
 
 /// A GitHub API request that failed and is not retried further.
@@ -64,14 +66,6 @@ impl std::error::Error for RequestError {
             _ => None,
         }
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Failure {
-    /// The wait GitHub named, if any.
-    RateLimited(Option<Duration>),
-    Transient,
-    Permanent,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,8 +134,7 @@ impl GitHubClient {
             api_url: api_url.into().trim_end_matches('/').to_owned(),
             token: token.into(),
             verify_delay: None,
-            backoff: BACKOFF,
-            max_wait: MAX_WAIT,
+            retry: RETRY,
         }
     }
 
@@ -149,8 +142,8 @@ impl GitHubClient {
     /// wait before a retry.
     #[cfg(test)]
     fn with_retry(mut self, backoff: Duration, max_wait: Duration) -> Self {
-        self.backoff = backoff;
-        self.max_wait = max_wait;
+        self.retry.backoff = backoff;
+        self.retry.max_wait = max_wait;
         self
     }
 
@@ -238,8 +231,11 @@ impl GitHubClient {
                 Err(err) if is_forbidden(&err) => return Ok(UpsertOutcome::Forbidden),
                 // GitHub may have created the comment before the failure, so
                 // list the comments again instead of posting blindly.
-                Err(err) if attempt < MAX_RETRIES && is_transient(&err) => {
-                    std::thread::sleep(self.backoff_for(attempt));
+                Err(err) if is_transient(&err) => {
+                    let Some(wait) = self.retry.retry_wait(Failure::Transient, attempt) else {
+                        return Err(err);
+                    };
+                    std::thread::sleep(wait);
                     attempt += 1;
                     relisted = self.list_marker_comments(repo, pr_number)?;
                     scan = &relisted;
@@ -371,7 +367,7 @@ impl GitHubClient {
     ) -> Result<String> {
         let mut attempt = 0;
         loop {
-            let (err, wait) = match self.send(method, url, json) {
+            let (err, failure) = match self.send(method, url, json) {
                 Ok(mut resp) => {
                     let status = resp.status().as_u16();
                     if resp.status().is_success() {
@@ -381,36 +377,30 @@ impl GitHubClient {
                             .with_context(|| format!("failed reading response body from {url}"));
                     }
                     let text = resp.body_mut().read_to_string().unwrap_or_default();
-                    match classify(status, resp.headers(), &text, unix_now()) {
+                    match classify(status, resp.headers(), &text, retry::unix_now()) {
                         Failure::RateLimited(named) => {
-                            let wait = named.unwrap_or(self.max_wait);
-                            (RequestError::RateLimited { status, wait }, Some(wait))
+                            let wait = named.unwrap_or(self.retry.max_wait);
+                            let err = RequestError::RateLimited { status, wait };
+                            (err, Failure::RateLimited(Some(wait)))
                         }
-                        Failure::Transient if method != Method::Post => (
-                            RequestError::Status(status),
-                            Some(self.backoff_for(attempt)),
-                        ),
-                        Failure::Transient | Failure::Permanent => {
-                            (RequestError::Status(status), None)
-                        }
+                        failure => (RequestError::Status(status), failure),
                     }
                 }
                 Err(err) => {
-                    let wait = (method != Method::Post && is_transient_transport(&err))
-                        .then(|| self.backoff_for(attempt));
-                    (RequestError::Transport(err), wait)
+                    let failure = retry::transport_failure(&err);
+                    (RequestError::Transport(err), failure)
                 }
             };
-            match wait {
-                Some(wait) if attempt < MAX_RETRIES && wait <= self.max_wait => {
-                    std::thread::sleep(wait);
-                    attempt += 1;
-                }
-                _ => {
-                    return Err(anyhow::Error::new(err))
-                        .with_context(|| format!("{} {url} failed", method.as_str()));
-                }
-            }
+            let retried = match failure {
+                Failure::Transient if method == Method::Post => None,
+                failure => self.retry.retry_wait(failure, attempt),
+            };
+            let Some(wait) = retried else {
+                return Err(anyhow::Error::new(err))
+                    .with_context(|| format!("{} {url} failed", method.as_str()));
+            };
+            std::thread::sleep(wait);
+            attempt += 1;
         }
     }
 
@@ -435,20 +425,13 @@ impl GitHubClient {
             .header("User-Agent", USER_AGENT)
             .header("X-GitHub-Api-Version", API_VERSION)
     }
-
-    /// Exponential backoff with up to 50% jitter, so parallel jobs that
-    /// failed together do not retry together.
-    fn backoff_for(&self, attempt: u32) -> Duration {
-        let base = self.backoff.saturating_mul(1 << attempt.min(16));
-        base + base.mul_f64(jitter()) / 2
-    }
 }
 
 /// Sorts a failed response by GitHub's documented rate limit headers: a
 /// rate limit is a 429, or a 403 that carries them or says so in its body.
 fn classify(status: u16, headers: &ureq::http::HeaderMap, body: &str, now: u64) -> Failure {
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    let retry_after = header("retry-after").and_then(|v| v.trim().parse::<u64>().ok());
+    let retry_after = retry::retry_after(headers);
     let exhausted = header("x-ratelimit-remaining") == Some("0");
     let says_rate_limit = body.to_ascii_lowercase().contains("rate limit");
     let rate_limited =
@@ -460,20 +443,11 @@ fn classify(status: u16, headers: &ureq::http::HeaderMap, body: &str, now: u64) 
             .map(|reset| reset.saturating_sub(now).max(1));
         return Failure::RateLimited(retry_after.or(reset).map(Duration::from_secs));
     }
-    match status {
-        500 | 502 | 503 | 504 => Failure::Transient,
-        _ => Failure::Permanent,
+    if retry::is_server_error(status) {
+        Failure::Transient
+    } else {
+        Failure::Permanent
     }
-}
-
-fn is_transient_transport(err: &ureq::Error) -> bool {
-    matches!(
-        err,
-        ureq::Error::Io(_)
-            | ureq::Error::Timeout(_)
-            | ureq::Error::ConnectionFailed
-            | ureq::Error::HostNotFound
-    )
 }
 
 /// True when the error chain holds a 5xx or a transport failure worth
@@ -481,26 +455,12 @@ fn is_transient_transport(err: &ureq::Error) -> bool {
 fn is_transient(err: &anyhow::Error) -> bool {
     err.chain()
         .any(|cause| match cause.downcast_ref::<RequestError>() {
-            Some(RequestError::Status(status)) => {
-                classify(*status, &ureq::http::HeaderMap::new(), "", 0) == Failure::Transient
+            Some(RequestError::Status(status)) => retry::is_server_error(*status),
+            Some(RequestError::Transport(err)) => {
+                retry::transport_failure(err) == Failure::Transient
             }
-            Some(RequestError::Transport(err)) => is_transient_transport(err),
             _ => false,
         })
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-/// A fraction in [0, 1) that differs between processes and calls.
-fn jitter() -> f64 {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    f64::from((nanos ^ std::process::id()) % 1000) / 1000.0
 }
 
 /// True when `stored` holds `ours`, or a later run or attempt of the same job.
@@ -577,11 +537,11 @@ mod tests {
     #[test]
     fn gives_up_after_its_retries() {
         let mock = MockComments::start(&[]);
-        for _ in 0..=MAX_RETRIES {
+        for _ in 0..=RETRY.max_retries {
             mock.script(Scripted::reply(503, &[]));
         }
         let err = mock.client().fetch_jobs_payload("o/r", 1).unwrap_err();
-        assert_eq!(mock.requests().len(), 1 + MAX_RETRIES as usize);
+        assert_eq!(mock.requests().len(), 1 + RETRY.max_retries as usize);
         assert!(format!("{err:#}").contains("HTTP 503"), "{err:#}");
         assert!(!is_forbidden(&err));
     }
@@ -629,6 +589,23 @@ mod tests {
             format!("{err:#}").contains("failed reading response body"),
             "{err:#}"
         );
+    }
+
+    #[test]
+    fn create_gives_up_after_its_retries() {
+        let mock = MockComments::start_empty();
+        mock.script_after(1);
+        for _ in 0..=RETRY.max_retries {
+            // The POST fails, then the next GET lists no comment.
+            mock.script(Scripted::reply(502, &[]));
+            mock.script(Scripted::reply(200, &[]).with_body("[]"));
+        }
+        let err = mock
+            .client()
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("HTTP 502"), "{err:#}");
+        assert_eq!(mock.posts(), 0);
     }
 
     #[test]
@@ -759,18 +736,6 @@ mod tests {
     }
 
     #[test]
-    fn backoff_doubles_with_jitter() {
-        let client = GitHubClient::new("http://x", "t");
-        for attempt in 0..3 {
-            let wait = client.backoff_for(attempt);
-            let base = BACKOFF * (1 << attempt);
-            assert!(wait >= base && wait < base + base / 2, "{wait:?}");
-        }
-        let zero = client.with_retry(Duration::ZERO, Duration::ZERO);
-        assert_eq!(zero.backoff_for(2), Duration::ZERO);
-    }
-
-    #[test]
     fn transient_errors_are_server_and_connection_failures() {
         let wrap = |err| anyhow::Error::new(err).context("POST x failed");
         assert!(is_transient(&wrap(RequestError::Status(503))));
@@ -783,7 +748,7 @@ mod tests {
         ))));
         assert!(!is_transient(&wrap(RequestError::RateLimited {
             status: 429,
-            wait: MAX_WAIT,
+            wait: RETRY.max_wait,
         })));
     }
 
