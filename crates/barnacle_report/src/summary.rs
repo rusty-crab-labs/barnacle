@@ -86,6 +86,7 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
     let mut sum_failed = 0u64;
     let mut sum_skipped = 0u64;
     let mut sum_flaky = 0u64;
+    let mut failed_jobs = 0usize;
     let mut any_tests = false;
 
     let mut cov_hit = 0u64;
@@ -125,6 +126,7 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
                 sum_failed += t.failed;
                 sum_skipped += t.skipped;
                 sum_flaky += t.flaky;
+                failed_jobs += usize::from(t.failed > 0);
                 failures.extend(t.failures.iter().map(|item| (job, item)));
                 flaky.extend(t.flaky_tests.iter().map(|item| (job, item)));
                 slowest_raw.extend(t.slowest.iter().map(|item| (job, item)));
@@ -229,7 +231,9 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
         commit,
         rows,
         totals,
+        total_passed: any_tests.then_some(sum_passed),
         total_failed: sum_failed,
+        failed_jobs,
         failures,
         omitted_failures,
         total_flaky: sum_flaky,
@@ -337,7 +341,9 @@ mod tests {
         assert_eq!(totals.wall.as_deref(), Some("1m 30s"));
         assert_eq!(totals.compute.as_deref(), Some("3m 00s"));
         assert_eq!(totals.coverage.as_deref(), Some("50.0% (150/300)"));
+        assert_eq!(view.total_passed, Some(9));
         assert_eq!(view.total_failed, 3);
+        assert_eq!(view.failed_jobs, 3);
         assert_eq!(view.omitted_failures, 0);
         assert_eq!(view.failures.len(), 1);
         assert_eq!(view.failures[0].jobs, ["a", "b", "c"]);
@@ -362,6 +368,7 @@ mod tests {
         only.tests.as_mut().unwrap().duration_ms = 1_500;
         let view = summary_view(&[only], None);
         assert!(view.totals.is_none());
+        assert_eq!(view.failed_jobs, 1);
         assert_eq!(view.rows[0].duration, "1.5s (tests)");
         assert_eq!(view.rows[0].coverage, "-");
         assert_eq!(view.rows[0].cache, "-");

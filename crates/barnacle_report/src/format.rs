@@ -10,13 +10,17 @@ pub enum Cache {
     Unknown,
 }
 
+/// Test counts, led by the emoji shortcode of the worst outcome. Shortcodes
+/// keep the Markdown ASCII; GitHub renders them as color glyphs.
 pub fn tests_summary(passed: u64, failed: u64, skipped: u64, flaky: u64) -> String {
     let mut parts = Vec::new();
     if failed > 0 {
-        parts.push(format!("FAIL {failed} failed"));
+        parts.push(format!(":x: {failed} failed"));
         parts.push(format!("{passed} passed"));
+    } else if flaky > 0 {
+        parts.push(format!(":warning: {passed} passed"));
     } else {
-        parts.push(format!("PASS {passed} passed"));
+        parts.push(format!(":white_check_mark: {passed} passed"));
     }
     if skipped > 0 {
         parts.push(format!("{skipped} skipped"));
@@ -123,10 +127,14 @@ mod tests {
         assert_eq!(duration(65_000), "1m 05s");
         assert_eq!(coverage(90, 100), "90.0% (90/100)");
         assert_eq!(coverage(0, 0), "-");
-        assert_eq!(tests_summary(3, 0, 0, 0), "PASS 3 passed");
+        assert_eq!(tests_summary(3, 0, 0, 0), ":white_check_mark: 3 passed");
+        assert_eq!(
+            tests_summary(3, 0, 1, 1),
+            ":warning: 3 passed, 1 skipped, 1 flaky"
+        );
         assert_eq!(
             tests_summary(3, 1, 2, 1),
-            "FAIL 1 failed, 3 passed, 2 skipped, 1 flaky"
+            ":x: 1 failed, 3 passed, 2 skipped, 1 flaky"
         );
     }
 }

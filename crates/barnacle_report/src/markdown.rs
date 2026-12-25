@@ -17,6 +17,12 @@ pub enum Block {
         text: String,
     },
     Paragraph(String),
+    /// A GitHub alert: a blockquote GitHub draws with the kind's color, icon,
+    /// and title.
+    Alert {
+        kind: AlertKind,
+        text: String,
+    },
     Table {
         headers: Vec<&'static str>,
         rows: Vec<Vec<String>>,
@@ -26,6 +32,27 @@ pub enum Block {
         summary: String,
         body: Vec<Block>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertKind {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+impl AlertKind {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Note => "NOTE",
+            Self::Tip => "TIP",
+            Self::Important => "IMPORTANT",
+            Self::Warning => "WARNING",
+            Self::Caution => "CAUTION",
+        }
+    }
 }
 
 impl Document {
@@ -54,7 +81,7 @@ impl Block {
             Self::Table { headers, rows } => headers.is_empty() || rows.is_empty(),
             Self::BulletList(items) => items.is_empty(),
             Self::Details { body, .. } => body.iter().all(Self::is_empty),
-            Self::Paragraph(text) => text.trim().is_empty(),
+            Self::Paragraph(text) | Self::Alert { text, .. } => text.trim().is_empty(),
             Self::HtmlComment(_) | Self::Heading { .. } => false,
         }
     }
@@ -71,6 +98,9 @@ impl Block {
                 format!("{hashes} {}", sanitize_single_line(text))
             }
             Self::Paragraph(text) => sanitize_single_line(text),
+            Self::Alert { kind, text } => {
+                format!("> [!{}]\n> {}", kind.tag(), sanitize_single_line(text))
+            }
             Self::Table { headers, rows } => render_table(headers, rows),
             Self::BulletList(items) => items
                 .iter()
@@ -239,5 +269,33 @@ mod tests {
             )
         );
         assert!(out.contains("<!-- bad - - token -->"));
+    }
+
+    #[test]
+    fn alert_quotes_one_line_under_its_tag() {
+        let alert = |kind| {
+            let mut doc = Document::new();
+            doc.push(Block::Alert {
+                kind,
+                text: "two\nlines".to_owned(),
+            });
+            doc.render()
+        };
+        for (kind, tag) in [
+            (AlertKind::Note, "NOTE"),
+            (AlertKind::Tip, "TIP"),
+            (AlertKind::Important, "IMPORTANT"),
+            (AlertKind::Warning, "WARNING"),
+            (AlertKind::Caution, "CAUTION"),
+        ] {
+            assert_eq!(alert(kind), format!("> [!{tag}]\n> two lines\n"));
+        }
+
+        let mut doc = Document::new();
+        doc.push(Block::Alert {
+            kind: AlertKind::Note,
+            text: " ".to_owned(),
+        });
+        assert_eq!(doc.render(), "\n");
     }
 }

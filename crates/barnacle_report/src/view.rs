@@ -1,6 +1,6 @@
 //! The summary view model and its Markdown layout.
 
-use crate::markdown::{Block, Document, bold, code, italic, link};
+use crate::markdown::{AlertKind, Block, Document, bold, code, italic, link};
 
 /// Formatted rows and lists of one summary, before any Markdown.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -8,7 +8,11 @@ pub struct SummaryView {
     pub commit: Option<CommitMeta>,
     pub rows: Vec<JobRow>,
     pub totals: Option<TotalsRow>,
+    /// `None` when no job reported tests.
+    pub total_passed: Option<u64>,
     pub total_failed: u64,
+    /// Jobs with at least one failed test.
+    pub failed_jobs: usize,
     pub failures: Vec<ListedTest>,
     pub omitted_failures: u64,
     pub total_flaky: u64,
@@ -86,6 +90,10 @@ impl SummaryView {
         if self.rows.is_empty() {
             doc.push(Block::Paragraph(italic("No job summaries recorded.")));
             return doc;
+        }
+
+        if let Some(result) = self.result() {
+            doc.push(result);
         }
 
         let mut table_rows: Vec<Vec<String>> = self
@@ -196,6 +204,52 @@ impl SummaryView {
         doc
     }
 
+    /// The overall outcome above the table. Only failed and flaky runs get an
+    /// alert, so a colored box always means something needs attention.
+    fn result(&self) -> Option<Block> {
+        let passed = self.total_passed?;
+        let in_jobs = |jobs: usize| {
+            if self.rows.len() > 1 {
+                format!(" in {jobs} {}", plural(jobs as u64, "job"))
+            } else {
+                String::new()
+            }
+        };
+        let all_passed = || match passed {
+            1 => bold("1 test passed"),
+            n => bold(&format!("All {n} tests passed")),
+        };
+        if self.total_failed > 0 {
+            let failed = self.total_failed;
+            Some(Block::Alert {
+                kind: AlertKind::Caution,
+                text: format!(
+                    "{}{}",
+                    bold(&format!("{failed} {} failed", plural(failed, "test"))),
+                    in_jobs(self.failed_jobs)
+                ),
+            })
+        } else if passed == 0 {
+            None
+        } else if self.total_flaky > 0 {
+            let flaky = self.total_flaky;
+            Some(Block::Alert {
+                kind: AlertKind::Warning,
+                text: format!(
+                    "{}, {flaky} flaky {} passed on retry",
+                    all_passed(),
+                    plural(flaky, "test")
+                ),
+            })
+        } else {
+            Some(Block::Paragraph(format!(
+                ":white_check_mark: {}{}",
+                all_passed(),
+                in_jobs(self.rows.len())
+            )))
+        }
+    }
+
     fn meta_paragraph(&self) -> Option<String> {
         let commit = self.commit.as_ref()?;
         let short = code(&commit.short_sha);
@@ -203,6 +257,14 @@ impl SummaryView {
             Some(url) => format!("Commit: {}", link(&short, url)),
             None => format!("Commit: {short}"),
         })
+    }
+}
+
+fn plural(n: u64, word: &str) -> String {
+    if n == 1 {
+        word.to_owned()
+    } else {
+        format!("{word}s")
     }
 }
 
@@ -269,7 +331,7 @@ mod tests {
         let row = |name: &str| JobRow {
             job_name: name.into(),
             flag: "rust".into(),
-            tests: "PASS 1 passed".into(),
+            tests: ":white_check_mark: 1 passed".into(),
             coverage: "-".into(),
             duration: "1.0s".into(),
             cache: "-".into(),
@@ -288,7 +350,9 @@ mod tests {
                 compute: None,
                 wall: None,
             }),
+            total_passed: Some(4),
             total_failed: 3,
+            failed_jobs: 2,
             failures: vec![ListedTest {
                 jobs: vec!["a".into(), "b".into()],
                 message: Some("boom".into()),
@@ -309,7 +373,7 @@ mod tests {
         };
         let md = view.to_document("m").render();
         for part in [
-            "Commit: `abc1234`",
+            "Commit: `abc1234`\n\n> [!CAUTION]\n> **3 tests failed** in 2 jobs\n\n| Job |",
             "| **Total (2 jobs)** | - | - | - | - | - |",
             "- `[rust]` `breaks` (450ms) in `a`, `b` - known flaky: last flaky on 2026-11-30 \
              - `boom`",
@@ -320,5 +384,57 @@ mod tests {
         ] {
             assert!(md.contains(part), "{part}\n{md}");
         }
+    }
+
+    #[test]
+    fn result_line_names_the_worst_outcome() {
+        let row = || JobRow {
+            job_name: "a".into(),
+            flag: "rust".into(),
+            tests: String::new(),
+            coverage: "-".into(),
+            duration: "-".into(),
+            cache: "-".into(),
+            url: None,
+        };
+        let result = |jobs: usize, passed: Option<u64>, failed: u64, flaky: u64| {
+            SummaryView {
+                rows: (0..jobs).map(|_| row()).collect(),
+                total_passed: passed,
+                total_failed: failed,
+                failed_jobs: usize::from(failed > 0),
+                total_flaky: flaky,
+                ..SummaryView::default()
+            }
+            .result()
+            .map(|block| {
+                let mut doc = Document::new();
+                doc.push(block);
+                doc.render()
+            })
+        };
+        assert_eq!(
+            result(1, Some(5), 1, 0).as_deref(),
+            Some("> [!CAUTION]\n> **1 test failed**\n")
+        );
+        assert_eq!(
+            result(1, Some(5), 0, 2).as_deref(),
+            Some("> [!WARNING]\n> **All 5 tests passed**, 2 flaky tests passed on retry\n")
+        );
+        assert_eq!(
+            result(1, Some(1), 0, 1).as_deref(),
+            Some("> [!WARNING]\n> **1 test passed**, 1 flaky test passed on retry\n")
+        );
+        assert_eq!(
+            result(3, Some(911), 0, 0).as_deref(),
+            Some(":white_check_mark: **All 911 tests passed** in 3 jobs\n")
+        );
+        assert_eq!(
+            result(1, Some(2), 0, 0).as_deref(),
+            Some(":white_check_mark: **All 2 tests passed**\n")
+        );
+        // Every test skipped, or no job reported tests: nothing to claim.
+        assert_eq!(result(2, Some(0), 0, 0), None);
+        assert_eq!(result(2, None, 0, 0), None);
     }
 }

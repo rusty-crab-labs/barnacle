@@ -24,8 +24,9 @@ There are two ways to run it:
 
 ## What it looks like
 
-The sticky pull request comment, one row per job, with slowest tests and job
-steps after the job summary:
+The sticky pull request comment: the overall result first, as an alert when
+tests failed or were flaky, then one row per job, the failed and flaky tests,
+and the slowest tests and job steps:
 
 ![The sticky PR comment with tests, coverage, duration, and cache columns](docs/assets/barnacle-comment.png)
 
