@@ -674,6 +674,11 @@ fn post_sticky(
                 "skipping PR #{pr_number} comment (token lacks `pull-requests: write`, common on fork PRs)"
             ));
         }
+        UpsertOutcome::TooManyComments => {
+            warn(&format!(
+                "skipping PR #{pr_number} comment (too many comments to find an existing barnacle comment)"
+            ));
+        }
     }
     Ok(())
 }

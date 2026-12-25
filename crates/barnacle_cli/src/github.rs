@@ -12,7 +12,11 @@ use crate::report::{COMMENT_MARKER, extract_summaries, merge_summaries, render_s
 
 const API_VERSION: &str = "2022-11-28";
 const USER_AGENT: &str = concat!("barnacle/", env!("CARGO_PKG_VERSION"));
-const MAX_COMMENT_PAGES: usize = 5;
+const PER_PAGE: usize = 100;
+/// Upper bound on comment pages read per scan, 100 comments each. A scan that
+/// stops here without finding the marker never creates a comment, since the
+/// marker may sit on a later page.
+const MAX_COMMENT_PAGES: usize = 100;
 /// Rewrites allowed when a check finds this job's results missing.
 const VERIFY_ROUNDS: usize = 3;
 
@@ -34,9 +38,28 @@ struct IssueComment {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum UpsertOutcome {
-    Updated { url: String },
-    Created { url: String },
+    Updated {
+        url: String,
+    },
+    Created {
+        url: String,
+    },
     Forbidden,
+    /// The PR has more comments than one scan reads and none of them holds
+    /// the marker.
+    TooManyComments,
+}
+
+impl UpsertOutcome {
+    fn wrote(&self) -> bool {
+        matches!(self, Self::Updated { .. } | Self::Created { .. })
+    }
+}
+
+/// Marker comments of a PR, and whether every comment page was read.
+struct MarkerScan {
+    comments: Vec<IssueComment>,
+    complete: bool,
 }
 
 impl GitHubClient {
@@ -89,16 +112,16 @@ impl GitHubClient {
         incoming: Vec<JobSummary>,
         repo_url: Option<&str>,
     ) -> Result<UpsertOutcome> {
-        let existing_comments = self.list_marker_comments(repo, pr_number)?;
+        let existing = self.list_marker_comments(repo, pr_number)?;
         let mut prior_jobs = Vec::new();
-        for comment in &existing_comments {
+        for comment in &existing.comments {
             prior_jobs.extend(extract_summaries(&comment.body));
         }
 
         let merged = merge_summaries(prior_jobs, incoming.clone());
         let body = render_sticky_comment(&merged, repo_url);
-        let outcome = self.write_comment(repo, pr_number, &existing_comments, &body)?;
-        if !matches!(outcome, UpsertOutcome::Forbidden)
+        let outcome = self.write_comment(repo, pr_number, &existing, &body)?;
+        if outcome.wrote()
             && let Some(delay) = self.verify_delay
         {
             self.verify_comment(repo, pr_number, &incoming, repo_url, delay)?;
@@ -110,10 +133,10 @@ impl GitHubClient {
         &self,
         repo: &str,
         pr_number: u64,
-        existing: &[IssueComment],
+        existing: &MarkerScan,
         body: &str,
     ) -> Result<UpsertOutcome> {
-        match existing.split_first() {
+        match existing.comments.split_first() {
             Some((primary, duplicates)) => {
                 let patch_url = format!(
                     "{}/repos/{repo}/issues/comments/{}",
@@ -133,6 +156,7 @@ impl GitHubClient {
                     url: updated.html_url,
                 })
             }
+            None if !existing.complete => Ok(UpsertOutcome::TooManyComments),
             None => {
                 let post_url = format!("{}/repos/{repo}/issues/{pr_number}/comments", self.api_url);
                 let created = match self.send_comment_body(CommentMethod::Post, &post_url, body) {
@@ -162,6 +186,7 @@ impl GitHubClient {
             std::thread::sleep(delay);
             let comments = self.list_marker_comments(repo, pr_number)?;
             let stored: Vec<JobSummary> = comments
+                .comments
                 .iter()
                 .flat_map(|c| extract_summaries(&c.body))
                 .collect();
@@ -181,21 +206,21 @@ impl GitHubClient {
             }
             let merged = merge_summaries(stored, missing);
             let body = render_sticky_comment(&merged, repo_url);
-            if matches!(
-                self.write_comment(repo, pr_number, &comments, &body)?,
-                UpsertOutcome::Forbidden
-            ) {
+            if !self
+                .write_comment(repo, pr_number, &comments, &body)?
+                .wrote()
+            {
                 return Ok(());
             }
         }
         Ok(())
     }
 
-    fn list_marker_comments(&self, repo: &str, pr_number: u64) -> Result<Vec<IssueComment>> {
+    fn list_marker_comments(&self, repo: &str, pr_number: u64) -> Result<MarkerScan> {
         let mut matches = Vec::new();
         for page in 1..=MAX_COMMENT_PAGES {
             let url = format!(
-                "{}/repos/{repo}/issues/{pr_number}/comments?per_page=100&page={page}",
+                "{}/repos/{repo}/issues/{pr_number}/comments?per_page={PER_PAGE}&page={page}",
                 self.api_url
             );
             let text = self.get_text(&url)?;
@@ -207,11 +232,17 @@ impl GitHubClient {
                     matches.push(item);
                 }
             }
-            if count < 100 {
-                break;
+            if count < PER_PAGE {
+                return Ok(MarkerScan {
+                    comments: matches,
+                    complete: true,
+                });
             }
         }
-        Ok(matches)
+        Ok(MarkerScan {
+            comments: matches,
+            complete: false,
+        })
     }
 
     fn get_text(&self, url: &str) -> Result<String> {
@@ -415,6 +446,45 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_comment_past_the_fifth_page() {
+        let mock = MockComments::start(&[job("ubuntu", 1)]);
+        mock.prepend_comments(550);
+        let outcome = mock
+            .client()
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap();
+        assert!(matches!(outcome, UpsertOutcome::Updated { .. }));
+        assert_eq!(mock.posts(), 0);
+        assert_eq!(mock.keys(), ["coverage", "ubuntu"]);
+    }
+
+    #[test]
+    fn creates_the_comment_after_reading_every_page() {
+        let mock = MockComments::start_empty();
+        mock.prepend_comments(250);
+        let outcome = mock
+            .client()
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap();
+        assert!(matches!(outcome, UpsertOutcome::Created { .. }));
+        assert_eq!(mock.posts(), 1);
+        assert_eq!(mock.keys(), ["coverage"]);
+    }
+
+    #[test]
+    fn does_not_create_a_comment_when_pages_remain_unread() {
+        let mock = MockComments::start(&[job("ubuntu", 1)]);
+        mock.prepend_comments(MAX_COMMENT_PAGES * PER_PAGE);
+        let outcome = mock
+            .client()
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap();
+        assert_eq!(outcome, UpsertOutcome::TooManyComments);
+        assert_eq!(mock.posts(), 0);
+        assert_eq!(mock.patches(), 0);
+    }
+
+    #[test]
     fn supersedes_compares_run_then_attempt() {
         let ours = job("rust", 2);
         assert!(supersedes(&job("rust", 2), &ours));
@@ -471,8 +541,12 @@ mod tests {
 
     #[derive(Default)]
     struct MockState {
-        body: String,
+        /// `None` until the sticky comment exists.
+        body: Option<String>,
+        /// Comments without the marker, listed before the sticky comment.
+        others: usize,
         patches: usize,
+        posts: usize,
         clobber: Option<String>,
         clobber_always: bool,
         forbid_after: Option<usize>,
@@ -480,10 +554,18 @@ mod tests {
 
     impl MockComments {
         fn start(jobs: &[JobSummary]) -> Self {
-            let state = Arc::new(Mutex::new(MockState {
-                body: render_sticky_comment(jobs, None),
+            Self::serve(MockState {
+                body: Some(render_sticky_comment(jobs, None)),
                 ..MockState::default()
-            }));
+            })
+        }
+
+        fn start_empty() -> Self {
+            Self::serve(MockState::default())
+        }
+
+        fn serve(state: MockState) -> Self {
+            let state = Arc::new(Mutex::new(state));
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let shared = Arc::clone(&state);
@@ -515,12 +597,20 @@ mod tests {
             self.state.lock().unwrap().forbid_after = Some(count);
         }
 
+        fn prepend_comments(&self, count: usize) {
+            self.state.lock().unwrap().others = count;
+        }
+
         fn patches(&self) -> usize {
             self.state.lock().unwrap().patches
         }
 
+        fn posts(&self) -> usize {
+            self.state.lock().unwrap().posts
+        }
+
         fn keys(&self) -> Vec<String> {
-            let body = self.state.lock().unwrap().body.clone();
+            let body = self.state.lock().unwrap().body.clone().unwrap_or_default();
             extract_summaries(&body)
                 .into_iter()
                 .map(|j| j.flag)
@@ -561,23 +651,39 @@ mod tests {
             .unwrap();
             return;
         }
-        if request_line.starts_with("PATCH") {
+        let write = request_line.starts_with("PATCH") || request_line.starts_with("POST");
+        if write {
             let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            st.body = sent["body"].as_str().unwrap().to_owned();
-            st.patches += 1;
+            st.body = Some(sent["body"].as_str().unwrap().to_owned());
+            if request_line.starts_with("PATCH") {
+                st.patches += 1;
+            } else {
+                st.posts += 1;
+            }
         } else if st.patches > 0
             && let Some(clobbered) = st.clobber.clone()
         {
-            st.body = clobbered;
+            st.body = Some(clobbered);
             if !st.clobber_always {
                 st.clobber = None;
             }
         }
-        let comment = serde_json::json!({ "id": 1, "body": st.body, "html_url": "https://x/1" });
-        let reply = if request_line.starts_with("PATCH") {
-            comment.to_string()
+        let comment = |id: usize, body: &str| serde_json::json!({ "id": id, "body": body, "html_url": "https://x" });
+        let reply = if write {
+            comment(1, st.body.as_deref().unwrap()).to_string()
         } else {
-            serde_json::json!([comment]).to_string()
+            let page: usize = request_line
+                .split_once("&page=")
+                .and_then(|(_, rest)| rest.split(' ').next()?.parse().ok())
+                .unwrap();
+            let total = st.others + usize::from(st.body.is_some());
+            let items: Vec<serde_json::Value> = ((page - 1) * PER_PAGE..total.min(page * PER_PAGE))
+                .map(|i| match st.body.as_deref() {
+                    Some(body) if i == st.others => comment(1, body),
+                    _ => comment(i + 2, "other"),
+                })
+                .collect();
+            serde_json::Value::from(items).to_string()
         };
         drop(st);
         let mut stream = reader.into_inner();
