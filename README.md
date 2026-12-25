@@ -160,6 +160,10 @@ approves it from the App's installation settings on GitHub.
   comment to it.
 - **Without it,** each job writes the comment as before and logs a notice to
   approve the permission.
+- **With Actions read too,** the App comment shows the job and run times
+  GitHub shows once the jobs complete (see
+  [Reading the duration column](#reading-the-duration-column)). Without it,
+  the comment shows the times the jobs measured.
 - **Jobs on an Action release before v0.2.1** keep writing their own comment.
   The App comment names them; once they are upgraded, the pull request has
   one comment.
@@ -188,8 +192,14 @@ that counting difference, not from a parsing bug.
 ## Reading the duration column
 
 A job's duration runs from its start until barnacle looked. A job that
-analyzes itself has not finished yet, so its duration is a lower bound until
-`refresh` rewrites it.
+analyzes itself has not finished yet: its duration is the time until the
+barnacle step, without the rest of that step and the post-job steps, so it is
+a lower bound until `refresh` rewrites it.
+
+When the Barnacle App writes the comment and the org has granted it Actions
+read, each job's duration is GitHub's once the job completes, and the wall
+time runs from when the first job was queued to when the last one completed,
+as on the run's page. Until a job completes, it keeps the time it measured.
 
 The Total row shows two numbers. **wall** is the elapsed time from the
 earliest job start to the latest job end, so parallel jobs count once and a
