@@ -198,8 +198,10 @@ a lower bound until `refresh` rewrites it.
 
 When the Barnacle App writes the comment and the org has granted it Actions
 read, each job's duration is GitHub's once the job completes, and the wall
-time runs from when the first job was queued to when the last one completed,
-as on the run's page. Until a job completes, it keeps the time it measured.
+time runs from when the first job was queued to when the last one completed.
+The run's page on GitHub also counts the few seconds before the first job is
+queued, so its total can be slightly longer. Until a job completes, it keeps
+the time it measured.
 
 The Total row shows two numbers. **wall** is the elapsed time from the
 earliest job start to the latest job end, so parallel jobs count once and a
