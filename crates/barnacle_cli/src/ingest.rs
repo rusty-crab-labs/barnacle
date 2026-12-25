@@ -29,8 +29,9 @@ const RETRY: Policy = Policy {
 
 /// Builds the request for one job from its summary and every parsed test case.
 /// With `defer_comment` the job leaves the PR comment to the App, so the
-/// request also carries what the App comment shows: the failure messages and
-/// the job ID (ADR-0005).
+/// request also carries the failure messages the App comment shows
+/// (ADR-0005). The job ID goes with every request, so the ingest service
+/// can match the job to GitHub's record of it.
 pub fn request(
     summary: &JobSummary,
     cases: &[TestCase],
@@ -50,7 +51,7 @@ pub fn request(
         job: summary
             .job
             .as_ref()
-            .map(|job| job_timing(job, runner_os.unwrap_or_default(), defer_comment)),
+            .map(|job| job_timing(job, runner_os.unwrap_or_default())),
         defer_comment,
         head_sha: summary.head_sha.clone(),
     }
@@ -98,7 +99,7 @@ fn coverage(summary: &CoverageSummary) -> proto::Coverage {
     }
 }
 
-fn job_timing(job: &JobTiming, runner_os: &str, with_job_id: bool) -> proto::JobTiming {
+fn job_timing(job: &JobTiming, runner_os: &str) -> proto::JobTiming {
     let cache_status = match job.cache_status {
         CacheStatus::Hit => proto::CacheStatus::Hit,
         CacheStatus::Partial => proto::CacheStatus::Partial,
@@ -118,7 +119,7 @@ fn job_timing(job: &JobTiming, runner_os: &str, with_job_id: bool) -> proto::Job
         cache_restore_ms: job.cache_restore_ms,
         cache_save_ms: job.cache_save_ms,
         slowest_steps: job.slowest_steps.iter().map(step_timing).collect(),
-        job_id: job.url.as_deref().filter(|_| with_job_id).and_then(job_id),
+        job_id: job.url.as_deref().and_then(job_id),
     }
 }
 
@@ -460,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deferring_request_carries_failure_messages_and_the_job_id() {
+    fn only_a_deferring_request_carries_failure_messages() {
         let mut summary = JobSummary::new("test", "rust");
         summary.job = Some(JobTiming {
             url: Some("https://github.com/o/r/actions/runs/42/job/7".into()),
@@ -487,7 +488,7 @@ mod tests {
         let kept = request(&summary, &cases, Some(3), None, false);
         assert!(!kept.defer_comment);
         assert!(kept.tests.iter().all(|t| t.message.is_none()));
-        assert_eq!(kept.job.unwrap().job_id, None);
+        assert_eq!(kept.job.unwrap().job_id, Some(7));
     }
 
     #[test]
@@ -507,7 +508,7 @@ mod tests {
                 cache_status,
                 ..JobTiming::default()
             };
-            job_timing(&job, "", false).cache_status
+            job_timing(&job, "").cache_status
         };
         assert_eq!(status(CacheStatus::Hit), proto::CacheStatus::Hit as i32);
         assert_eq!(status(CacheStatus::Miss), proto::CacheStatus::Miss as i32);
