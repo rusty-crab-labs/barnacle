@@ -667,6 +667,68 @@ fn comment_subcommand_handles_non_pr_and_403_fork_permissions() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn comment_subcommand_skips_a_pr_with_too_many_comments_to_scan() {
+    let dir = temp_dir("too-many-comments");
+    let summary_json = dir.join("job.json");
+    run_from_args([
+        "barnacle",
+        "analyze",
+        "--flag",
+        "rust",
+        "--job-timing",
+        "false",
+        "--coverage",
+        fixture("lcov.info").to_str().unwrap(),
+        "--out",
+        summary_json.to_str().unwrap(),
+    ])
+    .unwrap();
+
+    // Every page is full and none holds the marker, so the scan stops at its
+    // page limit; any POST would create a possible duplicate.
+    let page = format!("[{}]", vec![r#"{"id":2,"body":"other"}"#; 100].join(","));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let methods = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&methods);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let (method, _, _) = read_http_request(&mut stream);
+            seen.lock().unwrap().push(method);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+
+    run_from_args([
+        "barnacle",
+        "comment",
+        "--summary",
+        summary_json.to_str().unwrap(),
+        "--repo",
+        "o/r",
+        "--pr",
+        "12",
+        "--github-token",
+        "t",
+        "--api-url",
+        &format!("http://{addr}"),
+        "--step-summary",
+        "false",
+    ])
+    .unwrap();
+
+    let methods = methods.lock().unwrap();
+    assert_eq!(methods.len(), 100);
+    assert!(methods.iter().all(|m| m == "GET"));
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// Serve one `200 OK` JSON response on a loopback port; returns the base URL.
 fn serve_json_once(body: &'static str) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
