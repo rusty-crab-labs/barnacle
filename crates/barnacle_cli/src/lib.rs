@@ -826,7 +826,7 @@ mod tests {
 
     #[test]
     fn job_timing_warning_points_at_the_missing_permission() {
-        let denied = anyhow::Error::new(ureq::Error::StatusCode(403));
+        let denied = anyhow::Error::new(crate::github::RequestError::Status(403));
         let msg = job_timing_warning(&denied);
         assert!(msg.contains("actions: read"), "{msg}");
         assert!(msg.contains("403"), "{msg}");
