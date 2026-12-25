@@ -1,6 +1,7 @@
 //! Uploads a job's results to the Barnacle control plane (ADR-0004).
 
 use std::io::Write as _;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use barnacle_core::model::{
@@ -14,9 +15,17 @@ use flate2::write::GzEncoder;
 use prost::Message;
 use serde::Deserialize;
 
+use crate::retry::{self, Failure, Policy};
+
 pub const DEFAULT_API_URL: &str = "https://api.barnacleci.dev";
 const CONTENT_TYPE: &str = "application/x-protobuf";
 const USER_AGENT: &str = concat!("barnacle/", env!("CARGO_PKG_VERSION"));
+/// A failed upload leaves the PR comment to the job, so retries stay short.
+const RETRY: Policy = Policy {
+    max_retries: 2,
+    backoff: Duration::from_secs(1),
+    max_wait: Duration::from_secs(10),
+};
 
 /// Builds the request for one job from its summary and every parsed test case.
 /// With `defer_comment` the job leaves the PR comment to the App, so the
@@ -151,6 +160,7 @@ struct IdToken {
 pub struct Client {
     agent: ureq::Agent,
     api_url: String,
+    retry: Policy,
 }
 
 impl Client {
@@ -163,19 +173,26 @@ impl Client {
         Self {
             agent,
             api_url: api_url.trim_end_matches('/').to_owned(),
+            retry: RETRY,
         }
+    }
+
+    #[cfg(test)]
+    fn with_backoff(mut self, backoff: Duration) -> Self {
+        self.retry.backoff = backoff;
+        self
     }
 
     /// Requests an OIDC token whose audience is the API URL.
     pub fn id_token(&self, source: &TokenSource) -> Result<String> {
-        let mut response = self
-            .agent
-            .get(&source.url)
-            .query("audience", &self.api_url)
-            .header("Authorization", &format!("Bearer {}", source.token))
-            .header("User-Agent", USER_AGENT)
-            .call()
-            .context("OIDC token request failed")?;
+        let mut response = self.send("OIDC token request", || {
+            self.agent
+                .get(&source.url)
+                .query("audience", &self.api_url)
+                .header("Authorization", &format!("Bearer {}", source.token))
+                .header("User-Agent", USER_AGENT)
+                .call()
+        })?;
         let status = response.status().as_u16();
         if status != 200 {
             bail!("OIDC token request returned HTTP {status}");
@@ -198,15 +215,17 @@ impl Client {
         let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
         gzip.write_all(&request.encode_to_vec())?;
         let body = gzip.finish()?;
-        let mut response = self
-            .agent
-            .post(&url)
-            .header("Authorization", &format!("Bearer {id_token}"))
-            .header("Content-Type", CONTENT_TYPE)
-            .header("Content-Encoding", "gzip")
-            .header("User-Agent", USER_AGENT)
-            .send(&body[..])
-            .with_context(|| format!("POST {url} failed"))?;
+        // Repeating an upload is safe: the API keys what it stores by run,
+        // attempt, job, and flag.
+        let mut response = self.send(&format!("POST {url}"), || {
+            self.agent
+                .post(&url)
+                .header("Authorization", &format!("Bearer {id_token}"))
+                .header("Content-Type", CONTENT_TYPE)
+                .header("Content-Encoding", "gzip")
+                .header("User-Agent", USER_AGENT)
+                .send(&body[..])
+        })?;
         let status = response.status().as_u16();
         if status != 200 {
             let message = response.body_mut().read_to_string().unwrap_or_default();
@@ -222,6 +241,49 @@ impl Client {
         }
         let bytes = response.body_mut().read_to_vec()?;
         proto::IngestResponse::decode(bytes.as_slice()).context("invalid ingest response")
+    }
+
+    /// Sends the request `call` makes, retrying rate limits, server errors,
+    /// and broken connections. Returns the last response, whatever its
+    /// status, for the caller to check.
+    fn send(
+        &self,
+        name: &str,
+        call: impl Fn() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<ureq::http::Response<ureq::Body>> {
+        let mut attempt = 0;
+        loop {
+            let wait = match call() {
+                Ok(response) => match response_failure(&response)
+                    .and_then(|failure| self.retry.retry_wait(failure, attempt))
+                {
+                    Some(wait) => wait,
+                    None => return Ok(response),
+                },
+                Err(err) => match self
+                    .retry
+                    .retry_wait(retry::transport_failure(&err), attempt)
+                {
+                    Some(wait) => wait,
+                    None => return Err(anyhow::Error::new(err).context(format!("{name} failed"))),
+                },
+            };
+            std::thread::sleep(wait);
+            attempt += 1;
+        }
+    }
+}
+
+/// A response worth retrying, or `None` to return it as is.
+fn response_failure(response: &ureq::http::Response<ureq::Body>) -> Option<Failure> {
+    let status = response.status().as_u16();
+    if status == 429 {
+        let named = retry::retry_after(response.headers()).map(Duration::from_secs);
+        Some(Failure::RateLimited(named))
+    } else if retry::is_server_error(status) {
+        Some(Failure::Transient)
+    } else {
+        None
     }
 }
 
@@ -281,6 +343,8 @@ pub fn describe(response: &proto::IngestResponse) -> Vec<String> {
 mod tests {
     use std::io::Read as _;
     use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
     use super::*;
@@ -478,29 +542,98 @@ mod tests {
         assert_eq!(TokenSource::new(None, some("secret")), None);
     }
 
-    #[test]
-    fn token_request_rejects_error_statuses() {
-        let base = serve_once("500 Internal Server Error", b"boom");
-        let source = TokenSource {
+    fn token_source(base: &str) -> TokenSource {
+        TokenSource {
             url: format!("{base}/token"),
             token: "runner-token".into(),
-        };
-        let err = Client::new("https://api.example")
-            .id_token(&source)
+        }
+    }
+
+    fn client(base: &str) -> Client {
+        Client::new(base).with_backoff(Duration::ZERO)
+    }
+
+    /// One reply for the first attempt and each retry.
+    fn every_attempt(status: &'static str, body: &'static [u8]) -> Vec<Reply> {
+        (0..=RETRY.max_retries)
+            .map(|_| Reply::new(status, body))
+            .collect()
+    }
+
+    #[test]
+    fn token_request_rejects_error_statuses() {
+        let (base, answered) = serve(every_attempt("500 Internal Server Error", b"boom"));
+        let err = client("https://api.example")
+            .id_token(&token_source(&base))
             .unwrap_err();
         assert_eq!(err.to_string(), "OIDC token request returned HTTP 500");
+        assert_eq!(answered.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn token_request_retries_a_server_error() {
+        let (base, answered) = serve(vec![
+            Reply::new("502 Bad Gateway", ""),
+            Reply::new("200 OK", r#"{"value":"jwt"}"#),
+        ]);
+        let token = client("https://api.example")
+            .id_token(&token_source(&base))
+            .unwrap();
+        assert_eq!(token, "jwt");
+        assert_eq!(answered.load(Ordering::SeqCst), 2);
     }
 
     #[test]
     fn upload_reports_server_errors_without_the_app_hint() {
-        let base = serve_once("500 Internal Server Error", b"Internal Server Error\n");
-        let err = Client::new(&base)
+        let (base, _) = serve(every_attempt(
+            "500 Internal Server Error",
+            b"Internal Server Error\n",
+        ));
+        let err = client(&base)
             .upload("jwt", &proto::IngestRequest::default())
             .unwrap_err();
         assert_eq!(
             err.to_string(),
             format!("POST {base}/v1/ingest returned HTTP 500: Internal Server Error")
         );
+    }
+
+    #[test]
+    fn upload_retries_server_errors_and_rate_limits() {
+        let (base, answered) = serve(vec![
+            Reply::new("503 Service Unavailable", ""),
+            Reply::new("429 Too Many Requests", "").with_headers("Retry-After: 0\r\n"),
+            Reply::new("200 OK", proto::IngestResponse::default().encode_to_vec()),
+        ]);
+        client(&base)
+            .upload("jwt", &proto::IngestRequest::default())
+            .unwrap();
+        assert_eq!(answered.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn upload_does_not_retry_a_rejection() {
+        let (base, answered) = serve(vec![Reply::new("403 Forbidden", "no installation")]);
+        let err = client(&base)
+            .upload("jwt", &proto::IngestRequest::default())
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("install the Barnacle GitHub App"),
+            "{err}"
+        );
+        assert_eq!(answered.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn upload_fails_at_once_on_a_long_rate_limit() {
+        let (base, answered) = serve(vec![
+            Reply::new("429 Too Many Requests", "slow down").with_headers("Retry-After: 60\r\n"),
+        ]);
+        let err = Client::new(&base)
+            .upload("jwt", &proto::IngestRequest::default())
+            .unwrap_err();
+        assert!(err.to_string().contains("HTTP 429"), "{err}");
+        assert_eq!(answered.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -512,7 +645,7 @@ mod tests {
             .unwrap()
             .port();
         let base = format!("http://127.0.0.1:{port}");
-        let err = Client::new(&base)
+        let err = client(&base)
             .upload("jwt", &proto::IngestRequest::default())
             .unwrap_err();
         assert_eq!(err.to_string(), format!("POST {base}/v1/ingest failed"));
@@ -639,30 +772,59 @@ mod tests {
         );
     }
 
-    /// Answers one request on a loopback port with `status` and `body`;
-    /// returns the base URL.
-    fn serve_once(status: &'static str, body: &'static [u8]) -> String {
+    struct Reply {
+        status: &'static str,
+        headers: &'static str,
+        body: Vec<u8>,
+    }
+
+    impl Reply {
+        fn new(status: &'static str, body: impl Into<Vec<u8>>) -> Self {
+            Self {
+                status,
+                headers: "",
+                body: body.into(),
+            }
+        }
+
+        /// `headers` is raw header lines, each ending in CRLF.
+        fn with_headers(mut self, headers: &'static str) -> Self {
+            self.headers = headers;
+            self
+        }
+    }
+
+    /// Answers one request per reply, in order, on a loopback port; returns
+    /// the base URL and the number of requests answered so far.
+    fn serve(replies: Vec<Reply>) -> (String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let answered = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&answered);
         thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            // Read the whole request: closing with unread bytes resets the
-            // connection before the client reads the response.
-            let mut request = Vec::new();
-            let mut chunk = [0u8; 8192];
-            while !request_complete(&request) {
-                let n = stream.read(&mut chunk).unwrap();
-                assert!(n > 0, "connection closed mid-request");
-                request.extend_from_slice(&chunk[..n]);
+            for reply in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                // Read the whole request: closing with unread bytes resets
+                // the connection before the client reads the response.
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 8192];
+                while !request_complete(&request) {
+                    let n = stream.read(&mut chunk).unwrap();
+                    assert!(n > 0, "connection closed mid-request");
+                    request.extend_from_slice(&chunk[..n]);
+                }
+                let head = format!(
+                    "HTTP/1.1 {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    reply.status,
+                    reply.headers,
+                    reply.body.len()
+                );
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(&reply.body).unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
             }
-            let head = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            stream.write_all(head.as_bytes()).unwrap();
-            stream.write_all(body).unwrap();
         });
-        base
+        (base, answered)
     }
 
     fn request_complete(request: &[u8]) -> bool {
