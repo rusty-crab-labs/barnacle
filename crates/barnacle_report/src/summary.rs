@@ -279,6 +279,7 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
         totals,
         total_passed: any_tests.then_some(sum_passed),
         baseline_note,
+        notes: Vec::new(),
         total_failed: sum_failed,
         failed_jobs,
         failures,

@@ -13,6 +13,9 @@ pub struct SummaryView {
     /// What the changes in the cells compare with; set when any cell shows
     /// one.
     pub baseline_note: Option<String>,
+    /// Blocks a caller adds under the table, such as an alert about some of
+    /// its rows; none by default.
+    pub notes: Vec<Block>,
     pub total_failed: u64,
     /// Jobs with at least one failed test.
     pub failed_jobs: usize,
@@ -144,6 +147,9 @@ impl SummaryView {
         });
         if let Some(note) = &self.baseline_note {
             doc.push(Block::Paragraph(note.clone()));
+        }
+        for note in &self.notes {
+            doc.push(note.clone());
         }
 
         if self.total_failed > 0 {
@@ -358,6 +364,10 @@ mod tests {
             }),
             total_passed: Some(4),
             baseline_note: Some("Changes compare with `main`.".into()),
+            notes: vec![Block::Alert {
+                kind: AlertKind::Warning,
+                text: "Check `a`.".into(),
+            }],
             total_failed: 3,
             failed_jobs: 2,
             failures: vec![ListedTest {
@@ -381,7 +391,8 @@ mod tests {
         let md = view.to_document("m").render();
         for part in [
             "Commit: `abc1234`\n\n> [!CAUTION]\n> **3 tests failed** in 2 jobs\n\n| Job |",
-            "| **Total (2 jobs)** | - | - | - | - | - |\n\nChanges compare with `main`.\n",
+            "| **Total (2 jobs)** | - | - | - | - | - |\n\nChanges compare with `main`.\n\n\
+             > [!WARNING]\n> Check `a`.\n\n### Failed tests",
             "- `[rust]` `breaks` (450ms) in `a`, `b` - known flaky: last flaky on 2026-11-30 \
              - `boom`",
             "- _(2 more failed tests omitted)_",
