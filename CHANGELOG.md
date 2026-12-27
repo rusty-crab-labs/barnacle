@@ -1,6 +1,13 @@
 # Changelog
 
 All notable changes to Barnacle are documented in this file.
+## 0.4.1 (2026-12-27)
+
+### Fixes
+
+- drop foreign job URLs
+- skip foreign PR comments
+
 ## 0.4.0 (2026-12-27)
 
 ### Breaking Changes
