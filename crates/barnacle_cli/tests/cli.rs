@@ -254,9 +254,14 @@ fn run_warns_but_succeeds_when_the_jobs_api_denies_access() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// The user ID of `github-actions[bot]`, which writes with `GITHUB_TOKEN`.
+const ACTIONS_BOT_ID: u64 = 41_898_282;
+const VIEWER_REPLY: &str = r#"{"data":{"viewer":{"databaseId":41898282}}}"#;
+
 #[derive(Default)]
 struct MockState {
-    comments: Vec<(u64, String)>,
+    /// ID, body and author ID of each comment.
+    comments: Vec<(u64, String, u64)>,
     next_id: u64,
     patches: usize,
     posts: usize,
@@ -359,8 +364,12 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
     // Seed with 0 comments initially; Job 1 POSTs, then we inject a raced
     // duplicate comment before Job 2 runs `barnacle comment` so duplicate
     // cleanup (`DELETE`) is also verified.
+    // Another user's marker comment, listed first: never merged, edited or
+    // deleted.
+    let forged =
+        barnacle_cli::report::render_sticky_comment(&[JobSummary::new("Forged", "forged")], None);
     let state = Arc::new(Mutex::new(MockState {
-        comments: Vec::new(),
+        comments: vec![(1, forged.clone(), 7)],
         next_id: 100,
         patches: 0,
         posts: 0,
@@ -369,11 +378,12 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
 
     let server_state = Arc::clone(&state);
     let server = thread::spawn(move || {
-        // Job 1 (`run`): GET jobs, GET comments, POST comment.
-        // Job 2 (`run`): GET jobs (unmatched job warning), GET comments (2 markers),
-        //                PATCH primary, DELETE duplicate, then (inside GitHub
-        //                Actions) GET comments to check its results were kept.
-        for _ in 0..8 {
+        // Job 1 (`run`): GET jobs, POST viewer, GET comments, POST comment.
+        // Job 2 (`run`): GET jobs (unmatched job warning), POST viewer, GET
+        //                comments (2 own markers), PATCH primary, DELETE
+        //                duplicate, then (inside GitHub Actions) GET comments
+        //                to check its results were kept.
+        for _ in 0..10 {
             let (mut stream, _) = listener.accept().unwrap();
             let (method, path, body) = read_http_request(&mut stream);
             let mut st = server_state.lock().unwrap();
@@ -401,15 +411,18 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
                   ]
                 }"#
                 .to_owned()
+            } else if method == "POST" && path == "/graphql" {
+                VIEWER_REPLY.to_owned()
             } else if method == "GET" && path.contains("/issues/7/comments") {
                 let items: Vec<serde_json::Value> = st
                     .comments
                     .iter()
-                    .map(|(id, text)| {
+                    .map(|(id, text, user)| {
                         serde_json::json!({
                             "id": id,
                             "body": text,
-                            "html_url": format!("https://github.com/o/r/pull/7#issuecomment-{id}")
+                            "html_url": format!("https://github.com/o/r/pull/7#issuecomment-{id}"),
+                            "user": { "id": user }
                         })
                     })
                     .collect();
@@ -420,7 +433,7 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
                 st.next_id += 1;
                 let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
                 let comment_body = parsed["body"].as_str().unwrap().to_owned();
-                st.comments.push((id, comment_body.clone()));
+                st.comments.push((id, comment_body.clone(), ACTIONS_BOT_ID));
 
                 // Simulate a parallel job that raced and created a second marker comment.
                 let raced_job = JobSummary {
@@ -430,7 +443,7 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
                 let dup_body = barnacle_cli::report::render_sticky_comment(&[raced_job], None);
                 let dup_id = st.next_id;
                 st.next_id += 1;
-                st.comments.push((dup_id, dup_body));
+                st.comments.push((dup_id, dup_body, ACTIONS_BOT_ID));
 
                 serde_json::json!({
                     "id": id,
@@ -443,7 +456,7 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
                 let id: u64 = path.rsplit('/').next().unwrap().parse().unwrap();
                 let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
                 let comment_body = parsed["body"].as_str().unwrap().to_owned();
-                for (cid, existing) in &mut st.comments {
+                for (cid, existing, _) in &mut st.comments {
                     if *cid == id {
                         *existing = comment_body.clone();
                     }
@@ -457,7 +470,7 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
             } else if method == "DELETE" && path.starts_with("/repos/o/r/issues/comments/") {
                 st.deletes += 1;
                 let id: u64 = path.rsplit('/').next().unwrap().parse().unwrap();
-                st.comments.retain(|(cid, _)| *cid != id);
+                st.comments.retain(|(cid, _, _)| *cid != id);
                 String::new()
             } else {
                 panic!("unexpected HTTP request: {method} {path}");
@@ -547,8 +560,10 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
     assert_eq!(st.posts, 1);
     assert_eq!(st.patches, 1);
     assert_eq!(st.deletes, 1);
-    assert_eq!(st.comments.len(), 1);
-    let final_comment = &st.comments[0].1;
+    assert_eq!(st.comments.len(), 2);
+    assert_eq!(st.comments[0], (1, forged, 7));
+    let final_comment = &st.comments[1].1;
+    assert!(!final_comment.contains("`Forged`"));
     assert!(final_comment.contains("`Rust tests`"));
     assert!(final_comment.contains("`Go tests`"));
     assert!(final_comment.contains("`ui`"));
@@ -603,8 +618,16 @@ fn comment_subcommand_handles_non_pr_and_403_fork_permissions() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let server = thread::spawn(move || {
-        // Two runs: (GET comments -> 200 [], POST -> 403) x 2.
+        // Two runs: (POST viewer, GET comments -> 200 [], POST -> 403) x 2.
         for _ in 0..2 {
+            let (mut s0, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut s0);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{VIEWER_REPLY}",
+                VIEWER_REPLY.len()
+            );
+            s0.write_all(reply.as_bytes()).unwrap();
+
             let (mut s1, _) = listener.accept().unwrap();
             let _ = read_http_request(&mut s1);
             s1.write_all(
@@ -695,11 +718,16 @@ fn comment_subcommand_skips_a_pr_with_too_many_comments_to_scan() {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let (method, _, _) = read_http_request(&mut stream);
-            seen.lock().unwrap().push(method);
+            let (method, path, _) = read_http_request(&mut stream);
+            let body = if path == "/graphql" {
+                VIEWER_REPLY
+            } else {
+                seen.lock().unwrap().push(method);
+                page.as_str()
+            };
             let reply = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
-                page.len()
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
             );
             stream.write_all(reply.as_bytes()).unwrap();
         }

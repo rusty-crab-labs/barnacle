@@ -23,6 +23,10 @@ const VERIFY_ROUNDS: usize = 3;
 /// GitHub documents a wait of at least a minute after a secondary rate
 /// limit that names no wait. A longer named wait fails the request instead,
 /// so one call adds at most a few minutes to the job.
+/// The user ID of `github-actions[bot]`, the author of comments written with
+/// `GITHUB_TOKEN`. Assumed when the token's own user cannot be read.
+const ACTIONS_BOT_ID: u64 = 41_898_282;
+const VIEWER_QUERY: &str = "query { viewer { databaseId } }";
 const RETRY: Policy = Policy {
     max_retries: 3,
     backoff: Duration::from_secs(1),
@@ -72,6 +76,9 @@ impl std::error::Error for RequestError {
 enum Method {
     Get,
     Post,
+    /// A POST that changes nothing, such as a GraphQL query, so it is
+    /// retried like a GET.
+    Query,
     Patch,
     Delete,
 }
@@ -80,7 +87,7 @@ impl Method {
     fn as_str(self) -> &'static str {
         match self {
             Self::Get => "GET",
-            Self::Post => "POST",
+            Self::Post | Self::Query => "POST",
             Self::Patch => "PATCH",
             Self::Delete => "DELETE",
         }
@@ -94,6 +101,35 @@ struct IssueComment {
     body: String,
     #[serde(default)]
     html_url: String,
+    #[serde(default)]
+    user: Option<CommentUser>,
+}
+
+impl IssueComment {
+    fn by(&self, author: u64) -> bool {
+        self.user.as_ref().is_some_and(|u| u.id == author)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CommentUser {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct ViewerResponse {
+    data: Option<ViewerData>,
+}
+
+#[derive(Deserialize)]
+struct ViewerData {
+    viewer: Option<Viewer>,
+}
+
+#[derive(Deserialize)]
+struct Viewer {
+    #[serde(rename = "databaseId")]
+    database_id: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -116,7 +152,8 @@ impl UpsertOutcome {
     }
 }
 
-/// Marker comments of a PR, and whether every comment page was read.
+/// Marker comments of a PR by the token's user, and whether every comment
+/// page was read.
 struct MarkerScan {
     comments: Vec<IssueComment>,
     complete: bool,
@@ -187,7 +224,10 @@ impl GitHubClient {
         incoming: Vec<JobSummary>,
         repo_url: Option<&str>,
     ) -> Result<UpsertOutcome> {
-        let existing = self.list_marker_comments(repo, pr_number)?;
+        // Anyone can post the marker, so only comments by the token's user
+        // are read, edited or deleted.
+        let author = self.token_user_id();
+        let existing = self.list_marker_comments(repo, pr_number, author)?;
         let mut prior_jobs = Vec::new();
         for comment in &existing.comments {
             prior_jobs.extend(extract_summaries(&comment.body));
@@ -195,11 +235,11 @@ impl GitHubClient {
 
         let merged = merge_summaries(prior_jobs, incoming.clone());
         let body = render_sticky_comment(&merged, repo_url);
-        let outcome = self.write_comment(repo, pr_number, &existing, &body)?;
+        let outcome = self.write_comment(repo, pr_number, author, &existing, &body)?;
         if outcome.wrote()
             && let Some(delay) = self.verify_delay
         {
-            self.verify_comment(repo, pr_number, &incoming, repo_url, delay)?;
+            self.verify_comment(repo, pr_number, author, &incoming, repo_url, delay)?;
         }
         Ok(outcome)
     }
@@ -208,6 +248,7 @@ impl GitHubClient {
         &self,
         repo: &str,
         pr_number: u64,
+        author: u64,
         existing: &MarkerScan,
         body: &str,
     ) -> Result<UpsertOutcome> {
@@ -237,7 +278,7 @@ impl GitHubClient {
                     };
                     std::thread::sleep(wait);
                     attempt += 1;
-                    relisted = self.list_marker_comments(repo, pr_number)?;
+                    relisted = self.list_marker_comments(repo, pr_number, author)?;
                     scan = &relisted;
                 }
                 Err(err) => return Err(err),
@@ -277,6 +318,7 @@ impl GitHubClient {
         &self,
         repo: &str,
         pr_number: u64,
+        author: u64,
         ours: &[JobSummary],
         repo_url: Option<&str>,
         delay: Duration,
@@ -284,7 +326,7 @@ impl GitHubClient {
         let head_sha = ours.iter().find_map(|j| j.head_sha.as_deref());
         for _ in 0..VERIFY_ROUNDS {
             std::thread::sleep(delay);
-            let comments = self.list_marker_comments(repo, pr_number)?;
+            let comments = self.list_marker_comments(repo, pr_number, author)?;
             let stored: Vec<JobSummary> = comments
                 .comments
                 .iter()
@@ -307,7 +349,7 @@ impl GitHubClient {
             let merged = merge_summaries(stored, missing);
             let body = render_sticky_comment(&merged, repo_url);
             if !self
-                .write_comment(repo, pr_number, &comments, &body)?
+                .write_comment(repo, pr_number, author, &comments, &body)?
                 .wrote()
             {
                 return Ok(());
@@ -316,7 +358,32 @@ impl GitHubClient {
         Ok(())
     }
 
-    fn list_marker_comments(&self, repo: &str, pr_number: u64) -> Result<MarkerScan> {
+    /// The user ID the token writes comments as. REST `GET /user` rejects
+    /// App installation tokens such as `GITHUB_TOKEN`; GraphQL `viewer` does
+    /// not. The ID is compared because a login can be renamed.
+    fn token_user_id(&self) -> u64 {
+        let payload = serde_json::json!({ "query": VIEWER_QUERY });
+        let id = self
+            .request(Method::Query, &graphql_url(&self.api_url), Some(&payload))
+            .and_then(|text| {
+                let parsed: ViewerResponse =
+                    serde_json::from_str(&text).context("invalid GitHub GraphQL response")?;
+                parsed
+                    .data
+                    .and_then(|d| d.viewer)
+                    .and_then(|v| v.database_id)
+                    .context("GitHub GraphQL response has no viewer ID")
+            });
+        id.unwrap_or_else(|err| {
+            eprintln!(
+                "barnacle: cannot read the token's user ({err:#}); \
+                 assuming github-actions[bot]"
+            );
+            ACTIONS_BOT_ID
+        })
+    }
+
+    fn list_marker_comments(&self, repo: &str, pr_number: u64, author: u64) -> Result<MarkerScan> {
         let mut matches = Vec::new();
         for page in 1..=MAX_COMMENT_PAGES {
             let url = format!(
@@ -328,7 +395,7 @@ impl GitHubClient {
                 serde_json::from_str(&text).context("invalid GitHub comments response")?;
             let count = page_items.len();
             for item in page_items {
-                if item.body.contains(COMMENT_MARKER) {
+                if item.by(author) && item.body.contains(COMMENT_MARKER) {
                     matches.push(item);
                 }
             }
@@ -414,7 +481,7 @@ impl GitHubClient {
         match method {
             Method::Get => self.headers(self.agent.get(url)).call(),
             Method::Delete => self.headers(self.agent.delete(url)).call(),
-            Method::Post => self.headers(self.agent.post(url)).send_json(json),
+            Method::Post | Method::Query => self.headers(self.agent.post(url)).send_json(json),
             Method::Patch => self.headers(self.agent.patch(url)).send_json(json),
         }
     }
@@ -424,6 +491,15 @@ impl GitHubClient {
             .header("Authorization", &format!("Bearer {}", self.token))
             .header("User-Agent", USER_AGENT)
             .header("X-GitHub-Api-Version", API_VERSION)
+    }
+}
+
+/// The GraphQL endpoint next to the REST API at `api_url`: GitHub Enterprise
+/// Server serves REST under `/api/v3` and GraphQL at `/api/graphql`.
+fn graphql_url(api_url: &str) -> String {
+    match api_url.strip_suffix("/api/v3") {
+        Some(host) => format!("{host}/api/graphql"),
+        None => format!("{api_url}/graphql"),
     }
 }
 
@@ -863,6 +939,92 @@ mod tests {
     }
 
     #[test]
+    fn ignores_marker_comments_by_other_users() {
+        let mock = MockComments::start(&[job("ubuntu", 1)]);
+        let mut forged = job("forged", 1);
+        forged.head_sha = None;
+        mock.prepend_foreign(render_sticky_comment(&[forged], None));
+        let outcome = mock
+            .client()
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap();
+        assert!(matches!(outcome, UpsertOutcome::Updated { .. }));
+        assert_eq!(mock.keys(), ["coverage", "ubuntu"]);
+        assert_eq!(mock.deletes(), 0);
+    }
+
+    #[test]
+    fn creates_its_own_comment_beside_a_forged_one() {
+        let mock = MockComments::start_empty();
+        mock.prepend_foreign(render_sticky_comment(&[job("forged", 1)], None));
+        let outcome = mock
+            .client()
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap();
+        assert!(matches!(outcome, UpsertOutcome::Created { .. }));
+        assert_eq!((mock.posts(), mock.patches()), (1, 0));
+        assert_eq!(mock.keys(), ["coverage"]);
+        assert_eq!(mock.deletes(), 0);
+    }
+
+    #[test]
+    fn finds_the_comment_of_a_personal_token() {
+        let mock = MockComments::serve(MockState {
+            body: Some(render_sticky_comment(&[job("ubuntu", 1)], None)),
+            author: 99,
+            ..MockState::default()
+        });
+        let outcome = mock
+            .client()
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap();
+        assert!(matches!(outcome, UpsertOutcome::Updated { .. }));
+        assert_eq!(mock.keys(), ["coverage", "ubuntu"]);
+    }
+
+    #[test]
+    fn assumes_the_actions_bot_when_the_token_user_is_unknown() {
+        for (status, body) in [
+            (200, r#"{"errors":[{"message":"no"}]}"#),
+            (200, "not json"),
+            (401, ""),
+        ] {
+            let mock = MockComments::start(&[job("ubuntu", 1)]);
+            mock.reply_to_viewer(status, body);
+            let outcome = mock
+                .client()
+                .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+                .unwrap();
+            assert!(matches!(outcome, UpsertOutcome::Updated { .. }), "{body}");
+            assert_eq!(mock.keys(), ["coverage", "ubuntu"]);
+        }
+    }
+
+    #[test]
+    fn retries_the_token_user_query_once_per_upsert() {
+        let mock = MockComments::start(&[]);
+        mock.reply_to_viewer(502, "");
+        mock.clobber_after_every_patch(&[job("ubuntu", 1)]);
+        mock.client()
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap();
+        assert_eq!(mock.patches(), 1 + VERIFY_ROUNDS);
+        assert_eq!(mock.viewer_queries(), 2);
+    }
+
+    #[test]
+    fn graphql_url_follows_the_rest_api() {
+        assert_eq!(
+            graphql_url("https://api.github.com"),
+            "https://api.github.com/graphql"
+        );
+        assert_eq!(
+            graphql_url("https://ghe.example/api/v3"),
+            "https://ghe.example/api/graphql"
+        );
+    }
+
+    #[test]
     fn supersedes_compares_run_then_attempt() {
         let ours = job("rust", 2);
         assert!(supersedes(&job("rust", 2), &ours));
@@ -931,6 +1093,14 @@ mod tests {
         script: VecDeque<Scripted>,
         skip: usize,
         requests: Vec<String>,
+        /// The user ID of the sticky comment's author; the Actions bot when 0.
+        author: u64,
+        /// Replies to GraphQL `viewer` queries, in order, then one with
+        /// `author`. GraphQL requests stay out of `requests` and `script`.
+        viewer: VecDeque<(u16, &'static str)>,
+        viewer_queries: usize,
+        /// Marker comments by other users, listed before the sticky comment.
+        foreign: Vec<String>,
     }
 
     /// A reply that replaces the mock's own.
@@ -1026,6 +1196,24 @@ mod tests {
             self.state.lock().unwrap().forbid_after = Some(count);
         }
 
+        /// Lists a marker comment with `body` by another user before the
+        /// sticky comment.
+        fn prepend_foreign(&self, body: String) {
+            self.state.lock().unwrap().foreign.push(body);
+        }
+
+        fn reply_to_viewer(&self, status: u16, body: &'static str) {
+            self.state.lock().unwrap().viewer.push_back((status, body));
+        }
+
+        fn viewer_queries(&self) -> usize {
+            self.state.lock().unwrap().viewer_queries
+        }
+
+        fn deletes(&self) -> usize {
+            self.requests().iter().filter(|m| *m == "DELETE").count()
+        }
+
         fn prepend_comments(&self, count: usize) {
             self.state.lock().unwrap().others = count;
         }
@@ -1074,6 +1262,26 @@ mod tests {
             .to_owned();
         let mut stream = reader.into_inner();
         let mut st = state.lock().unwrap();
+        let author = match st.author {
+            0 => ACTIONS_BOT_ID,
+            id => id,
+        };
+        let path = request_line
+            .split(' ')
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned();
+        if path.ends_with("/graphql") {
+            st.viewer_queries += 1;
+            let reply = st.viewer.pop_front();
+            drop(st);
+            let own = serde_json::json!({ "data": { "viewer": { "databaseId": author } } });
+            match reply {
+                Some((status, body)) => respond(&mut stream, status, &[], body),
+                None => respond(&mut stream, 200, &[], &own.to_string()),
+            }
+            return;
+        }
         st.requests.push(method.clone());
         let scripted = if st.skip > 0 {
             st.skip -= 1;
@@ -1110,19 +1318,21 @@ mod tests {
                 st.clobber = None;
             }
         }
-        let comment = |id: usize, body: &str| serde_json::json!({ "id": id, "body": body, "html_url": "https://x" });
+        let comment = |id: usize, body: &str, user: u64| serde_json::json!({ "id": id, "body": body, "html_url": "https://x", "user": { "id": user } });
         let reply = if write {
-            comment(1, st.body.as_deref().unwrap()).to_string()
+            comment(1, st.body.as_deref().unwrap(), author).to_string()
         } else {
             let page: usize = request_line
                 .split_once("&page=")
                 .and_then(|(_, rest)| rest.split(' ').next()?.parse().ok())
                 .unwrap_or(1);
-            let total = st.others + usize::from(st.body.is_some());
+            let foreign = st.foreign.len();
+            let total = foreign + st.others + usize::from(st.body.is_some());
             let items: Vec<serde_json::Value> = ((page - 1) * PER_PAGE..total.min(page * PER_PAGE))
                 .map(|i| match st.body.as_deref() {
-                    Some(body) if i == st.others => comment(1, body),
-                    _ => comment(i + 2, "other"),
+                    _ if i < foreign => comment(1000 + i, &st.foreign[i], 7),
+                    Some(body) if i == foreign + st.others => comment(1, body, author),
+                    _ => comment(i + 2, "other", author),
                 })
                 .collect();
             serde_json::Value::from(items).to_string()
