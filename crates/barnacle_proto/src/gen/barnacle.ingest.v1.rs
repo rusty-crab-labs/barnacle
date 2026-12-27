@@ -100,7 +100,8 @@ pub struct JobTiming {
     /// Slowest steps, longest first.
     #[prost(message, repeated, tag="10")]
     pub slowest_steps: ::prost::alloc::vec::Vec<StepTiming>,
-    /// GitHub job ID, for the job link in the PR comment.
+    /// GitHub job ID, for the job link in the PR comment and to match the job
+    /// to GitHub's record of it.
     #[prost(uint64, optional, tag="11")]
     pub job_id: ::core::option::Option<u64>,
     /// `RUNNER_ENVIRONMENT`: self-hosted runners are not billed by GitHub.
