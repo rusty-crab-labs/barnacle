@@ -88,7 +88,8 @@ message JobTiming {
   uint64 cache_save_ms = 9;
   // Slowest steps, longest first.
   repeated StepTiming slowest_steps = 10;
-  // GitHub job ID, for the job link in the PR comment.
+  // GitHub job ID, for the job link in the PR comment and to match the job
+  // to GitHub's record of it.
   optional uint64 job_id = 11;
   // `RUNNER_ENVIRONMENT`: self-hosted runners are not billed by GitHub.
   RunnerEnvironment runner_environment = 12;
