@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to Barnacle are documented in this file.
+## 0.4.0 (2026-12-27)
+
+### Breaking Changes
+
+- add the runner environment
+
 ## 0.3.2 (2026-12-26)
 
 ### Features
