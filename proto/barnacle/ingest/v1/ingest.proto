@@ -90,6 +90,8 @@ message JobTiming {
   repeated StepTiming slowest_steps = 10;
   // GitHub job ID, for the job link in the PR comment.
   optional uint64 job_id = 11;
+  // `RUNNER_ENVIRONMENT`: self-hosted runners are not billed by GitHub.
+  RunnerEnvironment runner_environment = 12;
 }
 
 enum CacheStatus {
@@ -99,6 +101,13 @@ enum CacheStatus {
   // Restored from a fallback key: stale but warm.
   CACHE_STATUS_PARTIAL = 2;
   CACHE_STATUS_MISS = 3;
+}
+
+enum RunnerEnvironment {
+  // `RUNNER_ENVIRONMENT` unset or another value.
+  RUNNER_ENVIRONMENT_UNSPECIFIED = 0;
+  RUNNER_ENVIRONMENT_GITHUB_HOSTED = 1;
+  RUNNER_ENVIRONMENT_SELF_HOSTED = 2;
 }
 
 message StepTiming {

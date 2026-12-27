@@ -433,7 +433,10 @@ fn upload(
         &analysis.summary,
         &analysis.cases,
         pr_number,
-        non_empty_env("RUNNER_OS").as_deref(),
+        ingest::Runner {
+            os: non_empty_env("RUNNER_OS").as_deref(),
+            environment: non_empty_env("RUNNER_ENVIRONMENT").as_deref(),
+        },
         defer_comment,
     );
     let client = ingest::Client::new(&args.barnacle_api_url);

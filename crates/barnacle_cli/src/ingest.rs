@@ -27,6 +27,13 @@ const RETRY: Policy = Policy {
     max_wait: Duration::from_secs(10),
 };
 
+/// The runner of the job, from `RUNNER_OS` and `RUNNER_ENVIRONMENT`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Runner<'a> {
+    pub os: Option<&'a str>,
+    pub environment: Option<&'a str>,
+}
+
 /// Builds the request for one job from its summary and every parsed test case.
 /// With `defer_comment` the job leaves the PR comment to the App, so the
 /// request also carries the failure messages the App comment shows
@@ -36,7 +43,7 @@ pub fn request(
     summary: &JobSummary,
     cases: &[TestCase],
     pr_number: Option<u64>,
-    runner_os: Option<&str>,
+    runner: Runner<'_>,
     defer_comment: bool,
 ) -> proto::IngestRequest {
     proto::IngestRequest {
@@ -48,10 +55,7 @@ pub fn request(
             .map(|case| test_case(case, defer_comment))
             .collect(),
         coverage: summary.coverage.as_ref().map(coverage),
-        job: summary
-            .job
-            .as_ref()
-            .map(|job| job_timing(job, runner_os.unwrap_or_default())),
+        job: summary.job.as_ref().map(|job| job_timing(job, runner)),
         defer_comment,
         head_sha: summary.head_sha.clone(),
     }
@@ -99,7 +103,7 @@ fn coverage(summary: &CoverageSummary) -> proto::Coverage {
     }
 }
 
-fn job_timing(job: &JobTiming, runner_os: &str) -> proto::JobTiming {
+fn job_timing(job: &JobTiming, runner: Runner<'_>) -> proto::JobTiming {
     let cache_status = match job.cache_status {
         CacheStatus::Hit => proto::CacheStatus::Hit,
         CacheStatus::Partial => proto::CacheStatus::Partial,
@@ -110,7 +114,7 @@ fn job_timing(job: &JobTiming, runner_os: &str) -> proto::JobTiming {
         duration_ms: job.duration_ms,
         started_at_ms: job.started_at_ms,
         queue_ms: job.queue_ms,
-        runner_os: runner_os.to_owned(),
+        runner_os: runner.os.unwrap_or_default().to_owned(),
         complete: job.complete,
         // The job is still running when the CLI runs, so it has no
         // conclusion yet.
@@ -120,6 +124,15 @@ fn job_timing(job: &JobTiming, runner_os: &str) -> proto::JobTiming {
         cache_save_ms: job.cache_save_ms,
         slowest_steps: job.slowest_steps.iter().map(step_timing).collect(),
         job_id: job.url.as_deref().and_then(job_id),
+        runner_environment: runner_environment(runner.environment).into(),
+    }
+}
+
+fn runner_environment(value: Option<&str>) -> proto::RunnerEnvironment {
+    match value {
+        Some("github-hosted") => proto::RunnerEnvironment::GithubHosted,
+        Some("self-hosted") => proto::RunnerEnvironment::SelfHosted,
+        _ => proto::RunnerEnvironment::Unspecified,
     }
 }
 
@@ -393,7 +406,16 @@ mod tests {
             TestCase::new("core", "ignored", TestStatus::Skipped),
         ];
 
-        let request = request(&summary, &cases, Some(12), Some("Linux"), false);
+        let request = request(
+            &summary,
+            &cases,
+            Some(12),
+            Runner {
+                os: Some("Linux"),
+                environment: Some("github-hosted"),
+            },
+            false,
+        );
         assert_eq!(
             request,
             proto::IngestRequest {
@@ -453,11 +475,26 @@ mod tests {
                         conclusion: Some("success".into()),
                     }],
                     job_id: None,
+                    runner_environment: proto::RunnerEnvironment::GithubHosted.into(),
                 }),
                 defer_comment: false,
                 head_sha: Some("0123abc".into()),
             }
         );
+    }
+
+    #[test]
+    fn the_runner_environment_is_github_hosted_or_self_hosted() {
+        assert_eq!(
+            runner_environment(Some("self-hosted")),
+            proto::RunnerEnvironment::SelfHosted
+        );
+        for value in [None, Some(""), Some("other")] {
+            assert_eq!(
+                runner_environment(value),
+                proto::RunnerEnvironment::Unspecified
+            );
+        }
     }
 
     #[test]
@@ -473,7 +510,7 @@ mod tests {
         passed.message = Some("flaked once".into());
         let cases = [failed, passed];
 
-        let deferred = request(&summary, &cases, Some(3), None, true);
+        let deferred = request(&summary, &cases, Some(3), Runner::default(), true);
         assert!(deferred.defer_comment);
         assert_eq!(
             deferred
@@ -485,7 +522,7 @@ mod tests {
         );
         assert_eq!(deferred.job.unwrap().job_id, Some(7));
 
-        let kept = request(&summary, &cases, Some(3), None, false);
+        let kept = request(&summary, &cases, Some(3), Runner::default(), false);
         assert!(!kept.defer_comment);
         assert!(kept.tests.iter().all(|t| t.message.is_none()));
         assert_eq!(kept.job.unwrap().job_id, Some(7));
@@ -508,7 +545,7 @@ mod tests {
                 cache_status,
                 ..JobTiming::default()
             };
-            job_timing(&job, "").cache_status
+            job_timing(&job, Runner::default()).cache_status
         };
         assert_eq!(status(CacheStatus::Hit), proto::CacheStatus::Hit as i32);
         assert_eq!(status(CacheStatus::Miss), proto::CacheStatus::Miss as i32);
@@ -521,7 +558,7 @@ mod tests {
     #[test]
     fn request_without_tests_coverage_or_timing() {
         let summary = JobSummary::new("lint", "lint");
-        let request = request(&summary, &[], None, None, false);
+        let request = request(&summary, &[], None, Runner::default(), false);
         assert!(request.tests.is_empty());
         assert_eq!(request.coverage, None);
         assert_eq!(request.job, None);

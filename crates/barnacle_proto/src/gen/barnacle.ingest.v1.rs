@@ -103,6 +103,9 @@ pub struct JobTiming {
     /// GitHub job ID, for the job link in the PR comment.
     #[prost(uint64, optional, tag="11")]
     pub job_id: ::core::option::Option<u64>,
+    /// `RUNNER_ENVIRONMENT`: self-hosted runners are not billed by GitHub.
+    #[prost(enumeration="RunnerEnvironment", tag="12")]
+    pub runner_environment: i32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct StepTiming {
@@ -264,6 +267,36 @@ impl CacheStatus {
             "CACHE_STATUS_HIT" => Some(Self::Hit),
             "CACHE_STATUS_PARTIAL" => Some(Self::Partial),
             "CACHE_STATUS_MISS" => Some(Self::Miss),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum RunnerEnvironment {
+    /// `RUNNER_ENVIRONMENT` unset or another value.
+    Unspecified = 0,
+    GithubHosted = 1,
+    SelfHosted = 2,
+}
+impl RunnerEnvironment {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "RUNNER_ENVIRONMENT_UNSPECIFIED",
+            Self::GithubHosted => "RUNNER_ENVIRONMENT_GITHUB_HOSTED",
+            Self::SelfHosted => "RUNNER_ENVIRONMENT_SELF_HOSTED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "RUNNER_ENVIRONMENT_UNSPECIFIED" => Some(Self::Unspecified),
+            "RUNNER_ENVIRONMENT_GITHUB_HOSTED" => Some(Self::GithubHosted),
+            "RUNNER_ENVIRONMENT_SELF_HOSTED" => Some(Self::SelfHosted),
             _ => None,
         }
     }

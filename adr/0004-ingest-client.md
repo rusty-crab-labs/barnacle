@@ -47,8 +47,9 @@ with the API URL as the audience (`https://api.barnacleci.dev`;
     list alongside the summary; the list stays out of the JSON stored in the
     PR comment;
   - coverage totals per flag;
-  - job timing from the Actions API, plus `runner_os` from `RUNNER_OS`. The
-    job conclusion is left unset because the job is still running;
+  - job timing from the Actions API, plus `runner_os` from `RUNNER_OS` and
+    the runner environment from `RUNNER_ENVIRONMENT`. The job conclusion is
+    left unset because the job is still running;
   - the pull request number, detected as for the PR comment.
 - In this first version the response baselines are only written to the job
   log. Showing them in the PR comment is a separate decision, because the
