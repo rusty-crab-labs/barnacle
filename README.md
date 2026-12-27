@@ -138,6 +138,11 @@ issues them no OIDC token), and never fails the job: failures and errors
 become warnings. The `barnacle ingest` subcommand does the same outside the
 Action.
 
+Only repositories the App is installed on can upload. Removing a repository
+from the installation, or uninstalling the App, stops its uploads. Its history
+is kept until it ages out, and adding the repository back within that time
+restores it.
+
 ### What a job uploads
 
 Each test's suite, name, status, duration, and retry count, the coverage
