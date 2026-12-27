@@ -83,6 +83,24 @@ pub struct Timing {
     pub url: Option<String>,
 }
 
+/// Whether `url` is safe to link from a job cell: job URLs can come from
+/// state embedded in a PR comment, so only `https` links into the repository
+/// (any `https` link without `base_url`) that cannot end the Markdown link
+/// early are kept.
+fn is_repo_link(url: &str, base_url: Option<&str>) -> bool {
+    let in_repo = match base_url {
+        Some(base) => url
+            .strip_prefix(base)
+            .is_some_and(|path| path.starts_with('/')),
+        None => true,
+    };
+    in_repo
+        && url.starts_with("https://")
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"()[]<>\"'`\\".contains(&b))
+}
+
 /// The view of `jobs`. `repo_url` is the repository's web URL, for commit
 /// and run links.
 pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
@@ -225,8 +243,9 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
         let url = job
             .timing
             .as_ref()
-            .and_then(|j| j.url.clone())
-            .filter(|u| !u.is_empty())
+            .and_then(|j| j.url.as_deref())
+            .filter(|u| is_repo_link(u, base_url))
+            .map(str::to_owned)
             .or_else(|| match (base_url, job.run_id) {
                 (Some(base), Some(run_id)) => Some(format!("{base}/actions/runs/{run_id}")),
                 _ => None,
@@ -464,6 +483,44 @@ mod tests {
             view.commit.unwrap().url.as_deref(),
             Some("https://github.com/o/r/commit/0123456789abcdef")
         );
+    }
+
+    #[test]
+    fn links_only_https_urls_into_the_repository() {
+        let base = Some("https://github.com/o/r");
+        let job_url = "https://github.com/o/r/actions/runs/9/job/7";
+        assert!(is_repo_link(job_url, base));
+        assert!(is_repo_link(job_url, None));
+        for url in [
+            "",
+            "https://github.com/o/r",
+            "https://github.com/o/r-fork/actions/runs/9/job/7",
+            "https://github.com.evil/o/r/actions/runs/9/job/7",
+            "https://evil.test/o/r/actions/runs/9/job/7",
+            "javascript:alert(1)",
+            "https://github.com/o/r/x) [fake](https://evil.test",
+            "https://github.com/o/r/x y",
+            "https://github.com/o/r/x>",
+            "https://github.com/o/r/\u{e9}",
+        ] {
+            assert!(!is_repo_link(url, base), "{url}");
+        }
+        assert!(!is_repo_link(
+            "http://github.com/o/r/x",
+            Some("http://github.com/o/r")
+        ));
+        assert!(!is_repo_link("http://evil.test/x", None));
+
+        let mut forged = job("a", 1, Some(1_000));
+        forged.timing.as_mut().unwrap().url = Some("https://evil.test/x".to_owned());
+        let view = summary_view(std::slice::from_ref(&forged), base);
+        assert_eq!(
+            view.rows[0].url.as_deref(),
+            Some("https://github.com/o/r/actions/runs/9")
+        );
+        forged.timing.as_mut().unwrap().url = Some("http://evil.test/x".to_owned());
+        let view = summary_view(&[forged], None);
+        assert_eq!(view.rows[0].url, None);
     }
 
     #[test]

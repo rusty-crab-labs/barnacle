@@ -267,7 +267,7 @@ mod tests {
             cache_status: CacheStatus::Hit,
             cache_restore_ms: 2_500,
             cache_save_ms: 0,
-            url: Some(format!("https://example.test/actions/runs/99/job/{flag}")),
+            url: Some(format!("https://github.com/o/r/actions/runs/99/job/{flag}")),
         });
         job
     }
@@ -449,11 +449,11 @@ mod tests {
         let view = summary_view(std::slice::from_ref(&exact), base);
         assert_eq!(
             view.rows[0].url.as_deref(),
-            Some("https://example.test/actions/runs/99/job/rust")
+            Some("https://github.com/o/r/actions/runs/99/job/rust")
         );
         let md = render_markdown(std::slice::from_ref(&exact), base);
         assert!(
-            md.contains("[`test-rust`](https://example.test/actions/runs/99/job/rust)"),
+            md.contains("[`test-rust`](https://github.com/o/r/actions/runs/99/job/rust)"),
             "{md}"
         );
         assert!(!md.contains("Run:"), "the Run: line is gone");
