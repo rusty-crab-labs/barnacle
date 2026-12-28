@@ -11,3 +11,4 @@ Significant architectural decisions are recorded here using the
 - [0003](./0003-public-ingest-contract.md) - Public Protobuf ingest contract
 - [0004](./0004-ingest-client.md) - Ingest client
 - [0005](./0005-app-owned-pr-comment.md) - The App owns the PR comment
+- [0006](./0006-job-conclusion.md) - Report a failed job from `job.status`
