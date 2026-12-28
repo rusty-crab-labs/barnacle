@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to Barnacle are documented in this file.
+## 0.5.2 (2026-12-28)
+
+### Fixes
+
+- keep matrix legs apart without the API
+
 ## 0.5.1 (2026-12-28)
 
 ### Fixes
