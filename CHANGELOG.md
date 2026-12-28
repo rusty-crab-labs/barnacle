@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to Barnacle are documented in this file.
+## 0.4.2 (2026-12-28)
+
+### Features
+
+- send failed job status
+
 ## 0.4.1 (2026-12-27)
 
 ### Fixes
