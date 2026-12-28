@@ -99,6 +99,11 @@ test time with GitHub's duration; see
 [Using the Barnacle App](#using-the-barnacle-app). Omit `actions: read` only if
 you set `job-timing: false`.
 
+Without `job-name`, a job is named by the API, or without `actions: read` by
+its key (`github.job`) followed by its matrix values, as GitHub shows it:
+`test (ubuntu-latest, stable)`. Set `job-name` to choose another name; give
+each matrix leg a different one.
+
 `@v0` tracks the latest `0.x` release. Pin an exact tag (`@v0.1.4`) or a commit
 SHA instead if you need immutable, reproducible runs.
 

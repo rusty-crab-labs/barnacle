@@ -866,6 +866,42 @@ fn analyze_adopts_the_api_job_name_and_actions_env() {
 }
 
 #[test]
+fn analyze_names_a_matrix_leg_from_its_values_without_the_api() {
+    let dir = temp_dir("matrix-job-name");
+    let out = dir.join("out.json");
+    let matrix = "{\n  \"os\": \"ubuntu-latest\",\n  \"rust\": \"stable\"\n}";
+
+    let status = analyze_cmd(&out)
+        .args(["--matrix", matrix])
+        .env("GITHUB_JOB", "test")
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let summary = read_summary(&out);
+    assert_eq!(summary.job_name, "test (ubuntu-latest, stable)");
+    assert_eq!(summary.key, "test (ubuntu-latest, stable) [test]");
+
+    let status = analyze_cmd(&out)
+        .args(["--matrix", "{", "--job-name", "explicit"])
+        .env("GITHUB_JOB", "test")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(read_summary(&out).job_name, "explicit", "job-name wins");
+
+    let output = analyze_cmd(&out)
+        .args(["--matrix", "{"])
+        .env("GITHUB_JOB", "test")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "invalid matrix only warns");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ignoring --matrix"));
+    assert_eq!(read_summary(&out).job_name, "test");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn analyze_keeps_an_explicit_job_name_over_the_api_name() {
     let (api_url, server) = serve_json_once(
         r#"{"jobs":[{"name":"Run build tests","status":"in_progress","started_at":"2026-12-15T00:00:02Z","steps":[]}]}"#,
