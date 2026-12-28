@@ -12,3 +12,4 @@ Significant architectural decisions are recorded here using the
 - [0004](./0004-ingest-client.md) - Ingest client
 - [0005](./0005-app-owned-pr-comment.md) - The App owns the PR comment
 - [0006](./0006-job-conclusion.md) - Report a failed job from `job.status`
+- [0007](./0007-matrix-job-names.md) - Name matrix legs from the matrix
