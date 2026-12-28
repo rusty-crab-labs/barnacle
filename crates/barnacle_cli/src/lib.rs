@@ -440,6 +440,7 @@ fn upload(
         pr_number,
         ingest::JobContext {
             os: non_empty_env("RUNNER_OS").as_deref(),
+            runner_name: non_empty_env("RUNNER_NAME").as_deref(),
             environment: non_empty_env("RUNNER_ENVIRONMENT").as_deref(),
             status: args.job_status.as_deref(),
         },
