@@ -34,6 +34,10 @@ pub struct IngestRequest {
     /// commit in the token. Unset when the CLI could not tell.
     #[prost(string, optional, tag="8")]
     pub head_sha: ::core::option::Option<::prost::alloc::string::String>,
+    /// `RUNNER_NAME`, sent even when `job` is unset, so the ingest service can
+    /// match a job without a job ID to GitHub's record of it.
+    #[prost(string, optional, tag="9")]
+    pub runner_name: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct TestCase {

@@ -60,6 +60,7 @@ pub fn request(
         job: summary.job.as_ref().map(|job| job_timing(job, context)),
         defer_comment,
         head_sha: summary.head_sha.clone(),
+        runner_name: None,
     }
 }
 
@@ -488,6 +489,7 @@ mod tests {
                 }),
                 defer_comment: false,
                 head_sha: Some("0123abc".into()),
+                runner_name: None,
             }
         );
     }

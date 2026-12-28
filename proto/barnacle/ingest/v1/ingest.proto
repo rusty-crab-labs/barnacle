@@ -29,6 +29,9 @@ message IngestRequest {
   // Commit the job ran on: the pull request's head commit, not the merge
   // commit in the token. Unset when the CLI could not tell.
   optional string head_sha = 8;
+  // `RUNNER_NAME`, sent even when `job` is unset, so the ingest service can
+  // match a job without a job ID to GitHub's record of it.
+  optional string runner_name = 9;
 }
 
 message TestCase {
