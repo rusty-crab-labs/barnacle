@@ -1,5 +1,5 @@
 name: Barnacle CI Auditor
-description: Zero-config test, coverage, job timing, and cache summary for GitHub Actions PRs
+description: "One quiet PR comment for GitHub Actions on any runner: tests, coverage, job timings, cache hits, and flaky tests"
 author: Rusty Crab Labs
 
 branding:
