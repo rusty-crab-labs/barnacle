@@ -115,14 +115,18 @@ to avoid concurrent comment edits.
 ## Using the Barnacle App
 
 Install the Barnacle GitHub App from [barnacleci.dev](https://barnacleci.dev)
-on the repository owner, then set `ingest: true` and grant `id-token: write`.
-Each job uploads its results to the hosted Barnacle API, which keeps 14 days
-of history for duration, coverage, and flaky-test baselines. The job
-authenticates with a GitHub Actions OIDC token instead of a stored secret:
+on the repository owner, then set `ingest: true` and add `id-token: write` to
+the Quickstart permissions. Each job uploads its results to the hosted
+Barnacle API, which keeps 14 days of history for duration, coverage, and
+flaky-test baselines. The job authenticates with a GitHub Actions OIDC token
+instead of a stored secret:
 
 ```yaml
 permissions:
-  id-token: write
+  contents: read
+  pull-requests: write
+  actions: read
+  id-token: write # authenticates the upload
 
 steps:
   - name: Audit Rust CI
@@ -132,6 +136,10 @@ steps:
       junit: target/nextest/ci/junit.xml
       ingest: true
 ```
+
+A `permissions` block turns off every permission it does not list, so keep
+`actions: read`: without it the upload has no job timing, and the App comment
+shows `-` for Duration and Cache.
 
 Ingest is off by default, is skipped for pull requests from forks (GitHub
 issues them no OIDC token), and never fails the job: failures and errors
