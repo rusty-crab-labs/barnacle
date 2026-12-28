@@ -6,6 +6,7 @@
 [![crates.io](https://img.shields.io/crates/v/barnacle_cli?style=flat-square)](https://crates.io/crates/barnacle_cli)
 [![docs.rs](https://img.shields.io/docsrs/barnacle_core?style=flat-square)](https://docs.rs/barnacle_core)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](./LICENSE)
+[![Discord](https://img.shields.io/badge/chat-Discord-5865f2?style=flat-square&logo=discord&logoColor=white)](https://rustycrablabs.dev/discord)
 
 Rust CLI (`barnacle`) and GitHub Action that summarizes CI test runs, code
 coverage, workflow job timings, and cache hits into a single multi-job sticky
@@ -265,6 +266,14 @@ barnacle render --summary "*-summary.json"
 # Upsert the sticky comment on pull request #42
 barnacle comment --repo owner/repo --pr 42 --summary "*-summary.json"
 ```
+
+## Community
+
+- **Questions and help:** `#help` on the
+  [Rusty Crab Labs Discord](https://rustycrablabs.dev/discord).
+- **Ideas and longer discussions:**
+  [GitHub Discussions](https://github.com/rusty-crab-labs/barnacle/discussions).
+- **Bugs:** [GitHub issues](https://github.com/rusty-crab-labs/barnacle/issues).
 
 ## Repository Layout
 
