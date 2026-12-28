@@ -27,11 +27,13 @@ const RETRY: Policy = Policy {
     max_wait: Duration::from_secs(10),
 };
 
-/// The runner of the job, from `RUNNER_OS` and `RUNNER_ENVIRONMENT`.
+/// What the job knows about itself: its runner, from `RUNNER_OS` and
+/// `RUNNER_ENVIRONMENT`, and `${{ job.status }}` so far (ADR-0006).
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Runner<'a> {
+pub struct JobContext<'a> {
     pub os: Option<&'a str>,
     pub environment: Option<&'a str>,
+    pub status: Option<&'a str>,
 }
 
 /// Builds the request for one job from its summary and every parsed test case.
@@ -43,7 +45,7 @@ pub fn request(
     summary: &JobSummary,
     cases: &[TestCase],
     pr_number: Option<u64>,
-    runner: Runner<'_>,
+    context: JobContext<'_>,
     defer_comment: bool,
 ) -> proto::IngestRequest {
     proto::IngestRequest {
@@ -55,7 +57,7 @@ pub fn request(
             .map(|case| test_case(case, defer_comment))
             .collect(),
         coverage: summary.coverage.as_ref().map(coverage),
-        job: summary.job.as_ref().map(|job| job_timing(job, runner)),
+        job: summary.job.as_ref().map(|job| job_timing(job, context)),
         defer_comment,
         head_sha: summary.head_sha.clone(),
     }
@@ -103,7 +105,7 @@ fn coverage(summary: &CoverageSummary) -> proto::Coverage {
     }
 }
 
-fn job_timing(job: &JobTiming, runner: Runner<'_>) -> proto::JobTiming {
+fn job_timing(job: &JobTiming, context: JobContext<'_>) -> proto::JobTiming {
     let cache_status = match job.cache_status {
         CacheStatus::Hit => proto::CacheStatus::Hit,
         CacheStatus::Partial => proto::CacheStatus::Partial,
@@ -114,18 +116,24 @@ fn job_timing(job: &JobTiming, runner: Runner<'_>) -> proto::JobTiming {
         duration_ms: job.duration_ms,
         started_at_ms: job.started_at_ms,
         queue_ms: job.queue_ms,
-        runner_os: runner.os.unwrap_or_default().to_owned(),
+        runner_os: context.os.unwrap_or_default().to_owned(),
         complete: job.complete,
-        // The job is still running when the CLI runs, so it has no
-        // conclusion yet.
-        conclusion: None,
+        conclusion: conclusion(context.status),
         cache_status: cache_status.into(),
         cache_restore_ms: job.cache_restore_ms,
         cache_save_ms: job.cache_save_ms,
         slowest_steps: job.slowest_steps.iter().map(step_timing).collect(),
         job_id: job.url.as_deref().and_then(job_id),
-        runner_environment: runner_environment(runner.environment).into(),
+        runner_environment: runner_environment(context.environment).into(),
     }
+}
+
+/// The conclusion a job will have, known before it ends only when it already
+/// failed or was cancelled: `success` can still turn into a failure.
+fn conclusion(status: Option<&str>) -> Option<String> {
+    status
+        .filter(|status| matches!(*status, "failure" | "cancelled"))
+        .map(Into::into)
 }
 
 fn runner_environment(value: Option<&str>) -> proto::RunnerEnvironment {
@@ -410,9 +418,10 @@ mod tests {
             &summary,
             &cases,
             Some(12),
-            Runner {
+            JobContext {
                 os: Some("Linux"),
                 environment: Some("github-hosted"),
+                status: Some("failure"),
             },
             false,
         );
@@ -465,7 +474,7 @@ mod tests {
                     queue_ms: 2_000,
                     runner_os: "Linux".into(),
                     complete: false,
-                    conclusion: None,
+                    conclusion: Some("failure".into()),
                     cache_status: proto::CacheStatus::Partial.into(),
                     cache_restore_ms: 300,
                     cache_save_ms: 0,
@@ -510,7 +519,7 @@ mod tests {
         passed.message = Some("flaked once".into());
         let cases = [failed, passed];
 
-        let deferred = request(&summary, &cases, Some(3), Runner::default(), true);
+        let deferred = request(&summary, &cases, Some(3), JobContext::default(), true);
         assert!(deferred.defer_comment);
         assert_eq!(
             deferred
@@ -522,7 +531,7 @@ mod tests {
         );
         assert_eq!(deferred.job.unwrap().job_id, Some(7));
 
-        let kept = request(&summary, &cases, Some(3), Runner::default(), false);
+        let kept = request(&summary, &cases, Some(3), JobContext::default(), false);
         assert!(!kept.defer_comment);
         assert!(kept.tests.iter().all(|t| t.message.is_none()));
         assert_eq!(kept.job.unwrap().job_id, Some(7));
@@ -539,13 +548,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_failed_or_cancelled_job_has_a_conclusion() {
+        let conclusion = |status| {
+            let context = JobContext {
+                status,
+                ..JobContext::default()
+            };
+            job_timing(&JobTiming::default(), context).conclusion
+        };
+        assert_eq!(conclusion(Some("failure")), Some("failure".into()));
+        assert_eq!(conclusion(Some("cancelled")), Some("cancelled".into()));
+        assert_eq!(conclusion(Some("success")), None);
+        assert_eq!(conclusion(Some("")), None);
+        assert_eq!(conclusion(None), None);
+    }
+
+    #[test]
     fn cache_statuses_map_to_the_contract() {
         let status = |cache_status| {
             let job = JobTiming {
                 cache_status,
                 ..JobTiming::default()
             };
-            job_timing(&job, Runner::default()).cache_status
+            job_timing(&job, JobContext::default()).cache_status
         };
         assert_eq!(status(CacheStatus::Hit), proto::CacheStatus::Hit as i32);
         assert_eq!(status(CacheStatus::Miss), proto::CacheStatus::Miss as i32);
@@ -558,7 +583,7 @@ mod tests {
     #[test]
     fn request_without_tests_coverage_or_timing() {
         let summary = JobSummary::new("lint", "lint");
-        let request = request(&summary, &[], None, Runner::default(), false);
+        let request = request(&summary, &[], None, JobContext::default(), false);
         assert!(request.tests.is_empty());
         assert_eq!(request.coverage, None);
         assert_eq!(request.job, None);

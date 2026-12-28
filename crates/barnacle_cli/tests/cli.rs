@@ -1220,6 +1220,8 @@ fn ingest_cmd(base: &str) -> Command {
         "false",
         "--pr",
         "7",
+        "--job-status",
+        "failure",
         "--barnacle-api-url",
         base,
     ])
