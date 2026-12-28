@@ -90,9 +90,13 @@ jobs:
           cache-hit: ${{ steps.cache.outputs.cache-hit }}
 ```
 
-`actions: read` is what lets barnacle read the Duration and Cache columns from
-the Actions API; omit it only if you set `job-timing: false`. Without it the
-jobs API returns 403 and those two columns fall back to `-` or test-only time.
+`actions: read` lets barnacle read its job from the Actions API: the job's
+duration so far, its step durations, and its cache steps, which fill the
+Duration and Cache columns. Without it the jobs API returns 403: Duration falls
+back to the total time of the job's tests, marked `(tests)`, or `-` without
+tests, and Cache shows `-`. The Barnacle App comment falls back differently;
+see [Using the Barnacle App](#using-the-barnacle-app). Omit `actions: read`
+only if you set `job-timing: false`.
 
 `@v0` tracks the latest `0.x` release. Pin an exact tag (`@v0.1.4`) or a commit
 SHA instead if you need immutable, reproducible runs.
@@ -144,8 +148,11 @@ steps:
 ```
 
 A `permissions` block turns off every permission it does not list, so keep
-`actions: read`: without it the upload has no job timing, and the App comment
-shows `-` for Duration and Cache.
+`actions: read`: as in the Quickstart, it lets the job read its duration, step
+durations, and cache steps, and upload them. Without it the upload has none of
+them, and the App comment shows `-` for Cache. For Duration it shows `-` until
+the job completes; then, if the org has granted the App Actions read, it shows
+GitHub's duration of the job, and otherwise it keeps `-`.
 
 Ingest is off by default, is skipped for pull requests from forks (GitHub
 issues them no OIDC token), and never fails the job: failures and errors
@@ -228,7 +235,9 @@ read, each job's duration is GitHub's once the job completes, and the wall
 time runs from when the first job was queued to when the last one completed.
 The run's page on GitHub also counts the few seconds before the first job is
 queued, so its total can be slightly longer. Until a job completes, it keeps
-the time it measured.
+the time it measured. A job without `actions: read` uploads no duration of its
+own, so it shows `-` until GitHub's duration replaces it, a few minutes after
+the job completes.
 
 The Total row shows two numbers. **wall** is the elapsed time from the
 earliest job start to the latest job end, so parallel jobs count once and a
