@@ -12,7 +12,7 @@ inputs:
     required: false
     default: ''
   job-name:
-    description: Display name override for this job.
+    description: Display name override for this job. Defaults to the Actions API name, or github.job followed by the matrix values.
     required: false
     default: ''
   junit:
@@ -235,6 +235,7 @@ runs:
         INPUT_INGEST: ${{ inputs.ingest }}
         INPUT_BARNACLE_API_URL: ${{ inputs.barnacle-api-url }}
         JOB_STATUS: ${{ job.status }}
+        MATRIX: ${{ toJSON(matrix) }}
       run: |
         set -euo pipefail
 
@@ -254,6 +255,7 @@ runs:
         [ "${INPUT_FAIL_ON_TEST_FAILURE:-false}" = "true" ] && args+=(--fail-on-test-failure)
         [ "${INPUT_INGEST:-false}" = "true" ] && args+=(--ingest)
         [ -n "${JOB_STATUS:-}" ] && args+=(--job-status "${JOB_STATUS}")
+        [ "${MATRIX:-null}" != "null" ] && args+=(--matrix "${MATRIX}")
         [ -n "${INPUT_BARNACLE_API_URL:-}" ] && args+=(--barnacle-api-url "${INPUT_BARNACLE_API_URL}")
 
         summary_out="${INPUT_SUMMARY_OUT:-}"

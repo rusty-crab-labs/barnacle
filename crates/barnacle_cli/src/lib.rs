@@ -62,9 +62,15 @@ struct AnalyzeArgs {
     #[arg(long)]
     flag: Option<String>,
 
-    /// Display name for this job. Defaults to the GitHub API job name or `$GITHUB_JOB`.
+    /// Display name for this job. Defaults to the GitHub API job name or
+    /// `$GITHUB_JOB`, followed by the `--matrix` values.
     #[arg(long)]
     job_name: Option<String>,
+
+    /// The job's matrix values as JSON (`toJSON(matrix)`); names matrix legs
+    /// apart when the API name is unavailable.
+    #[arg(long)]
+    matrix: Option<String>,
 
     /// Test output paths or globs (JUnit XML or `cargo test` text/JSON).
     #[arg(long)]
@@ -323,7 +329,15 @@ fn analyze(args: &AnalyzeArgs) -> Result<Analysis> {
         .job_name
         .clone()
         .filter(|s| !s.trim().is_empty())
-        .or(env_job)
+        .or_else(|| {
+            env_job.map(|job| match args.matrix.as_deref() {
+                Some(matrix) => matrix_job_name(&job, matrix).unwrap_or_else(|err| {
+                    warn(&format!("ignoring --matrix: {err}"));
+                    job
+                }),
+                None => job,
+            })
+        })
         .unwrap_or_else(|| flag.clone());
 
     let mut summary = JobSummary::new(initial_job_name, flag);
@@ -800,6 +814,25 @@ fn write_step_summary(markdown: &str) -> Result<()> {
     Ok(())
 }
 
+/// Appends a matrix leg's values to the job id the way GitHub's display name
+/// does, `test (ubuntu-latest, stable)`, so legs keep separate keys.
+fn matrix_job_name(job: &str, matrix: &str) -> Result<String, serde_json::Error> {
+    let serde_json::Value::Object(values) = serde_json::from_str(matrix)? else {
+        return Ok(job.to_owned());
+    };
+    if values.is_empty() {
+        return Ok(job.to_owned());
+    }
+    let values: Vec<String> = values
+        .into_iter()
+        .map(|(_, value)| match value {
+            serde_json::Value::String(s) => s,
+            other => other.to_string(),
+        })
+        .collect();
+    Ok(format!("{job} ({})", values.join(", ")))
+}
+
 fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
@@ -838,7 +871,23 @@ fn job_timing_warning(err: &anyhow::Error) -> String {
 mod tests {
     use barnacle_core::model::{CacheStatus, JobSummary, JobTiming};
 
-    use crate::{job_timing_warning, refresh_files, refresh_timings};
+    use crate::{job_timing_warning, matrix_job_name, refresh_files, refresh_timings};
+
+    #[test]
+    fn matrix_job_name_appends_values_in_definition_order() {
+        let name = |m: &str| matrix_job_name("test", m).unwrap();
+        assert_eq!(
+            name(r#"{"rust": "stable", "os": "ubuntu-latest"}"#),
+            "test (stable, ubuntu-latest)"
+        );
+        assert_eq!(
+            name(r#"{"n": 1, "ok": true, "cfg": {"a": [1]}}"#),
+            r#"test (1, true, {"a":[1]})"#
+        );
+        assert_eq!(name("null"), "test", "outside a matrix");
+        assert_eq!(name("{}"), "test");
+        assert!(matrix_job_name("test", "{").is_err());
+    }
 
     #[test]
     fn job_timing_warning_points_at_the_missing_permission() {
