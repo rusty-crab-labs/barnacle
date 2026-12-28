@@ -27,11 +27,15 @@ const RETRY: Policy = Policy {
     max_wait: Duration::from_secs(10),
 };
 
-/// What the job knows about itself: its runner, from `RUNNER_OS` and
-/// `RUNNER_ENVIRONMENT`, and `${{ job.status }}` so far (ADR-0006).
+/// What the job knows about itself: its runner, from `RUNNER_OS`,
+/// `RUNNER_ENVIRONMENT` and `RUNNER_NAME`, and `${{ job.status }}` so far
+/// (ADR-0006).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JobContext<'a> {
     pub os: Option<&'a str>,
+    /// Sent even without job timing, so the ingest service can find the job
+    /// when the token cannot read the Actions API.
+    pub runner_name: Option<&'a str>,
     pub environment: Option<&'a str>,
     pub status: Option<&'a str>,
 }
@@ -60,7 +64,7 @@ pub fn request(
         job: summary.job.as_ref().map(|job| job_timing(job, context)),
         defer_comment,
         head_sha: summary.head_sha.clone(),
-        runner_name: None,
+        runner_name: context.runner_name.map(Into::into),
     }
 }
 
@@ -421,6 +425,7 @@ mod tests {
             Some(12),
             JobContext {
                 os: Some("Linux"),
+                runner_name: Some("GitHub Actions 7"),
                 environment: Some("github-hosted"),
                 status: Some("failure"),
             },
@@ -489,7 +494,7 @@ mod tests {
                 }),
                 defer_comment: false,
                 head_sha: Some("0123abc".into()),
-                runner_name: None,
+                runner_name: Some("GitHub Actions 7".into()),
             }
         );
     }
@@ -591,6 +596,7 @@ mod tests {
         assert_eq!(request.job, None);
         assert_eq!(request.pr_number, None);
         assert_eq!(request.head_sha, None);
+        assert_eq!(request.runner_name, None);
     }
 
     #[test]

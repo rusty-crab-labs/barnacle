@@ -1230,7 +1230,8 @@ fn ingest_cmd(base: &str) -> Command {
         format!("{base}/token?api-version=2.0"),
     )
     .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "runner-token")
-    .env("RUNNER_OS", "Linux");
+    .env("RUNNER_OS", "Linux")
+    .env("RUNNER_NAME", "GitHub Actions 7");
     cmd
 }
 
@@ -1285,6 +1286,9 @@ fn ingest_uploads_the_results_with_an_oidc_token() {
     assert_eq!(request.pr_number, Some(7));
     assert!(!request.tests.is_empty());
     assert!(request.tests.iter().any(|t| t.retries > 0));
+    // Without job timing the runner name is what identifies the job.
+    assert_eq!(request.job, None);
+    assert_eq!(request.runner_name.as_deref(), Some("GitHub Actions 7"));
 }
 
 #[test]
