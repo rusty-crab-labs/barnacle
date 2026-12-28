@@ -48,6 +48,41 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 #[test]
+fn help_and_version_print_to_stdout_and_exit_0() {
+    for args in [
+        &["--help"][..],
+        &["-h"],
+        &["--version"],
+        &["-V"],
+        &["help"],
+        &["help", "ingest"],
+        &["ingest", "--help"],
+    ] {
+        let output = barnacle_cmd().args(args).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert!(!stdout.is_empty(), "{args:?}");
+        assert!(!stdout.contains("Error"), "{args:?}: {stdout}");
+        assert!(output.stderr.is_empty(), "{args:?}");
+    }
+    let version = barnacle_cmd().arg("--version").output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout).trim(),
+        format!("barnacle {}", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn a_usage_error_prints_to_stderr_and_exits_2() {
+    for args in [&["--nope"][..], &[], &["render"]] {
+        let output = barnacle_cmd().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
 fn analyze_and_render_multi_job_rollup_without_state_blob() {
     let dir = temp_dir("rollup");
     let rust_json = dir.join("rust.json");

@@ -33,7 +33,7 @@ const COMMENT_VERIFY_DELAY: Duration = Duration::from_secs(3);
     version,
     about = "CI test, coverage, and workflow timing auditor for GitHub Actions"
 )]
-struct Cli {
+pub struct Cli {
     #[command(subcommand)]
     command: Command,
 }
@@ -274,12 +274,17 @@ struct RunArgs {
     strict_permissions: bool,
 }
 
+/// Parses `args` like the binary, but returns a usage error, `--help` or
+/// `--version` as `Err` instead of exiting, so tests can call it.
 pub fn run_from_args<I, T>(args: I) -> Result<()>
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let cli = Cli::try_parse_from(args)?;
+    run(Cli::try_parse_from(args)?)
+}
+
+pub fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Analyze(args) => cmd_analyze(&args).map(|_| ()),
         Command::Render(args) => cmd_render(&args),
