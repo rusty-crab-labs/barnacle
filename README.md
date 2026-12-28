@@ -8,9 +8,14 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](./LICENSE)
 [![Discord](https://img.shields.io/badge/chat-Discord-5865f2?style=flat-square&logo=discord&logoColor=white)](https://rustycrablabs.dev/discord)
 
+The CI report for GitHub Actions, on any runner. One quiet pull request
+comment, minimal permissions, and an open source CLI and Action.
+
 Rust CLI (`barnacle`) and GitHub Action that summarizes CI test runs, code
 coverage, workflow job timings, and cache hits into a single multi-job sticky
-comment on pull requests.
+comment on pull requests. It runs as a step in your job, so it works the same
+on GitHub-hosted, self-hosted, and third-party runners, and it never edits the
+pull request description or adds checks.
 
 There are two ways to run it:
 
