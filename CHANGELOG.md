@@ -1,6 +1,16 @@
 # Changelog
 
 All notable changes to Barnacle are documented in this file.
+## 0.5.0 (2026-12-28)
+
+### Breaking Changes
+
+- add runner_name to IngestRequest
+
+### Features
+
+- send the runner name
+
 ## 0.4.2 (2026-12-28)
 
 ### Features
