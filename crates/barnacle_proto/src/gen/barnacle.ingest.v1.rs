@@ -86,7 +86,9 @@ pub struct JobTiming {
     /// is a lower bound.
     #[prost(bool, tag="5")]
     pub complete: bool,
-    /// Job conclusion, when `complete` is true.
+    /// Job conclusion. While the job is running, only `failure` or `cancelled`
+    /// when a step before the report failed or the job was cancelled: unset
+    /// does not mean success.
     #[prost(string, optional, tag="6")]
     pub conclusion: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(enumeration="CacheStatus", tag="7")]

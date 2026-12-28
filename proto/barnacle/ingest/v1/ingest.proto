@@ -79,7 +79,9 @@ message JobTiming {
   // reporting on itself cannot observe its own completion, so `duration_ms`
   // is a lower bound.
   bool complete = 5;
-  // Job conclusion, when `complete` is true.
+  // Job conclusion. While the job is running, only `failure` or `cancelled`
+  // when a step before the report failed or the job was cancelled: unset
+  // does not mean success.
   optional string conclusion = 6;
   CacheStatus cache_status = 7;
   // Time spent restoring caches.
