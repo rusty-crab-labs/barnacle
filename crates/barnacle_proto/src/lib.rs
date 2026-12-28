@@ -38,6 +38,7 @@ mod tests {
                 message: None,
             }],
             defer_comment: true,
+            runner_name: Some("GitHub Actions 7".into()),
             ..Default::default()
         };
         let decoded = IngestRequest::decode(request.encode_to_vec().as_slice()).unwrap();
