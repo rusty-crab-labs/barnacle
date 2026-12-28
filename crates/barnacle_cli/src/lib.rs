@@ -217,6 +217,11 @@ struct IngestArgs {
     /// Barnacle API base URL. Also the audience of the OIDC token.
     #[arg(long, env = "BARNACLE_API_URL", default_value = ingest::DEFAULT_API_URL)]
     barnacle_api_url: String,
+
+    /// `${{ job.status }}` when barnacle runs; `failure` or `cancelled` is
+    /// sent as the job's conclusion.
+    #[arg(long)]
+    job_status: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -433,9 +438,10 @@ fn upload(
         &analysis.summary,
         &analysis.cases,
         pr_number,
-        ingest::Runner {
+        ingest::JobContext {
             os: non_empty_env("RUNNER_OS").as_deref(),
             environment: non_empty_env("RUNNER_ENVIRONMENT").as_deref(),
+            status: args.job_status.as_deref(),
         },
         defer_comment,
     );

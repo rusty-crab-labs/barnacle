@@ -162,6 +162,12 @@ the App also uploads the first line of each failed test's message and the job
 ID, which the App comment shows
 ([ADR-0005](./adr/0005-app-owned-pr-comment.md)).
 
+The Action also sends the job's conclusion when a step before it failed or
+the job was cancelled, so the run stays out of duration baselines for orgs
+that have not granted the App Actions read. This is a lower bound: a job
+that fails after the Barnacle step is sent without a conclusion
+([ADR-0006](./adr/0006-job-conclusion.md)).
+
 ### Who writes the PR comment
 
 The App writes the comment when the org has granted it Pull requests read and
