@@ -43,15 +43,42 @@ The same summary on the workflow run page when `step-summary` is on:
 
 ## Supported Formats
 
-- **Tests:** JUnit XML (`cargo nextest`, `pytest`, `vitest`, `jest-junit`,
-  `gotestsum`, Maven Surefire / Gradle) and `cargo test` output (human-readable
-  stdout and libtest JSON).
-- **Coverage:** LCOV (`cargo llvm-cov --lcov`, `vitest`/`jest`, `pytest-cov`),
-  `cargo llvm-cov --json`, and Cobertura XML (`pytest-cov`, `gocover-cobertura`,
-  Java Cobertura).
+Barnacle reads report formats, not specific tools: any test runner or coverage
+tool that writes one of these formats works, in any language. The tools named
+below are examples, not a complete list.
+
+- **Tests:** JUnit XML (for example `cargo nextest`, `pytest`, `vitest`,
+  `jest-junit`, `gotestsum`, Maven Surefire / Gradle) and `cargo test` output
+  (human-readable stdout and libtest JSON).
+- **Coverage:** LCOV (for example `cargo llvm-cov --lcov`, `vitest`/`jest`,
+  `pytest-cov`), `cargo llvm-cov --json`, and Cobertura XML (for example
+  `pytest-cov`, `gocover-cobertura`, Java Cobertura).
 - **Workflow timing & cache signals:** Reads step durations, queue wait, and
   cache restore/save steps from the GitHub Actions API (plus optional explicit
   `cache-hit` input from `actions/cache` or `Swatinem/rust-cache`).
+
+To use another tool, have it write one of these formats and pass the file to
+the Action:
+
+```yaml
+- name: Run tests
+  run: <your-test-command> # writes reports/junit.xml and coverage/lcov.info
+
+- name: Audit CI
+  if: always()
+  uses: rusty-crab-labs/barnacle@v0
+  with:
+    flag: unit
+    junit: reports/**/*.xml
+    coverage: coverage/lcov.info
+```
+
+`junit` takes JUnit XML only. `tests` takes JUnit XML or `cargo test` output,
+and `coverage` takes any coverage format; both pick the format from the first
+character of each file (`<` is XML, `{` is JSON). Each input takes a path or
+newline-separated globs. [Report formats](./docs/report-formats.md) lists
+what Barnacle reads from each format, so you can check a tool's output against
+it.
 
 ## Quickstart (GitHub Action)
 
