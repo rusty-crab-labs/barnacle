@@ -3,7 +3,7 @@
 [![Quality](https://img.shields.io/github/actions/workflow/status/rusty-crab-labs/barnacle/ci-quality.yml?branch=main&style=flat-square&label=Quality)](https://github.com/rusty-crab-labs/barnacle/actions/workflows/ci-quality.yml)
 [![Rust](https://img.shields.io/github/actions/workflow/status/rusty-crab-labs/barnacle/ci-rust.yml?branch=main&style=flat-square&label=Rust)](https://github.com/rusty-crab-labs/barnacle/actions/workflows/ci-rust.yml)
 [![Coverage](https://img.shields.io/codecov/c/github/rusty-crab-labs/barnacle?style=flat-square)](https://codecov.io/gh/rusty-crab-labs/barnacle)
-[![Barnacle](https://api.barnacleci.dev/badge/rusty-crab-labs/barnacle.svg?style=flat-square)](https://barnacleci.dev)
+[![Barnacle](https://api.barnacleci.dev/badge/rusty-crab-labs/barnacle.svg?style=flat-square)](https://app.barnacleci.dev/rusty-crab-labs/barnacle)
 [![crates.io](https://img.shields.io/crates/v/barnacle_cli?style=flat-square)](https://crates.io/crates/barnacle_cli)
 [![docs.rs](https://img.shields.io/docsrs/barnacle_core?style=flat-square)](https://docs.rs/barnacle_core)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](./LICENSE)
