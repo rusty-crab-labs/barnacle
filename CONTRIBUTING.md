@@ -30,7 +30,7 @@ barnacle/
     barnacle_report/       # PR comment layout and GFM AST renderer (zero I/O)
     barnacle_cli/          # `barnacle` CLI, GitHub API client, and ingest client
   adr/                     # Architecture Decision Records
-  docs/                    # User and integration documentation
+  assets/                  # Images in the README
   runbooks/                # Operational runbooks
   Justfile                 # Developer recipe runner
 ```

@@ -18,6 +18,8 @@ comment on pull requests. It runs as a step in your job, so it works the same
 on GitHub-hosted, self-hosted, and third-party runners, and it never edits the
 pull request description or adds checks.
 
+The docs are at [docs.barnacleci.dev](https://docs.barnacleci.dev).
+
 There are two ways to run it:
 
 - **The Action alone.** Each job writes its results into the sticky comment
@@ -36,11 +38,11 @@ is installed: the overall result first, as an alert when tests failed or were
 flaky, then one row per job, the failed and flaky tests, and the slowest tests
 and job steps:
 
-![The sticky PR comment with the overall result and tests, coverage, duration, and cache columns](docs/assets/barnacle-comment.png)
+![The sticky PR comment with the overall result and tests, coverage, duration, and cache columns](https://raw.githubusercontent.com/rusty-crab-labs/barnacle/main/assets/barnacle-comment.png)
 
 The same summary on the workflow run page when `step-summary` is on:
 
-![A workflow run page showing the barnacle summary table](docs/assets/barnacle-ci-summary.png)
+![A workflow run page showing the barnacle summary table](https://raw.githubusercontent.com/rusty-crab-labs/barnacle/main/assets/barnacle-ci-summary.png)
 
 ## Quickstart (GitHub Action)
 
@@ -92,7 +94,7 @@ you set `job-timing: false`.
 SHA instead if you need immutable, reproducible runs.
 
 Running several jobs or a matrix, or writing the comment from one downstream
-job: see [Multiple jobs](./docs/multiple-jobs.md).
+job: see [Multiple jobs](https://docs.barnacleci.dev/multiple-jobs).
 
 ## Supported Formats
 
@@ -129,9 +131,9 @@ the Action:
 `junit` takes JUnit XML only. `tests` takes JUnit XML or `cargo test` output,
 and `coverage` takes any coverage format; both pick the format from the first
 character of each file (`<` is XML, `{` is JSON). Each input takes a path or
-newline-separated globs. [Report formats](./docs/report-formats.md) lists
-what Barnacle reads from each format, so you can check a tool's output against
-it.
+newline-separated globs.
+[Report formats](https://docs.barnacleci.dev/report-formats) lists what
+Barnacle reads from each format, so you can check a tool's output against it.
 
 ## Using the Barnacle App
 
@@ -159,25 +161,17 @@ steps:
 ```
 
 A `permissions` block turns off every permission it does not list, so keep
-`actions: read`: as in the Quickstart, it lets the job read its duration, step
-durations, and cache steps, and upload them. Without it the upload has none of
-them, and the App comment shows `-` for Cache. For Duration it shows the total
-time of the job's tests, marked `(tests)`, or `-` without tests; once the job
-completes, if the org has granted the App Actions read, GitHub's duration of
-the job replaces it.
+`actions: read`: without it the upload has no job duration, step durations, or
+cache steps.
 
 Ingest is off by default, is skipped for pull requests from forks (GitHub
 issues them no OIDC token), and never fails the job: failures and errors
 become warnings. The `barnacle ingest` subcommand does the same outside the
 Action.
 
-Only repositories the App is installed on can upload. Removing a repository
-from the installation, or uninstalling the App, stops its uploads. Its history
-is kept until it ages out, and adding the repository back within that time
-restores it.
-
-[The Barnacle App](./docs/barnacle-app.md) covers what a job uploads, who
-writes the PR comment, and how flaky tests are marked.
+[GitHub App](https://docs.barnacleci.dev/github-app) covers the permissions
+the App needs, what a job uploads, who writes the PR comment, and how flaky
+tests are marked.
 
 ## CLI Usage
 
@@ -210,8 +204,9 @@ barnacle comment --repo owner/repo --pr 42 --summary "*-summary.json"
 
 ## Documentation
 
-- [Docs](./docs/README.md): report formats, reading the PR comment, multiple
-  jobs, and the Barnacle App.
+- [Docs](https://docs.barnacleci.dev): the Action's inputs, report formats,
+  reading the PR comment, multiple jobs, the Barnacle App, the dashboard, the
+  health badge, and the MCP server.
 - [Architecture Decision Records](./adr/README.md): design decisions.
 - [Contributing](./CONTRIBUTING.md): repository layout and local development.
 
