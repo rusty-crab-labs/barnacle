@@ -54,9 +54,13 @@ inputs:
     required: false
     default: 'false'
   fail-on-missing:
-    description: Exit non-zero if a report glob matches zero files.
+    description: Exit non-zero if a report glob matches zero files, or if no report is found when none is named.
     required: false
     default: 'false'
+  detect:
+    description: Look for reports at common paths when junit, tests and coverage are all empty. Set to false for a job without reports.
+    required: false
+    default: 'true'
   ingest:
     description: "Upload the results to the Barnacle API. Requires the 'id-token: write' permission and the Barnacle GitHub App; never fails the job."
     required: false
@@ -231,6 +235,7 @@ runs:
         INPUT_JOB_TIMING: ${{ inputs.job-timing }}
         INPUT_FAIL_ON_TEST_FAILURE: ${{ inputs.fail-on-test-failure }}
         INPUT_FAIL_ON_MISSING: ${{ inputs.fail-on-missing }}
+        INPUT_DETECT: ${{ inputs.detect }}
         INPUT_SUMMARY_OUT: ${{ inputs.summary-out }}
         INPUT_INGEST: ${{ inputs.ingest }}
         INPUT_BARNACLE_API_URL: ${{ inputs.barnacle-api-url }}
@@ -249,6 +254,7 @@ runs:
         [ -n "${INPUT_CACHE_PRIMARY_KEY:-}" ] && args+=(--cache-primary-key "${INPUT_CACHE_PRIMARY_KEY}")
         [ -n "${INPUT_CACHE_MATCHED_KEY:-}" ] && args+=(--cache-matched-key "${INPUT_CACHE_MATCHED_KEY}")
         [ "${INPUT_FAIL_ON_MISSING:-false}" != "true" ] && args+=(--allow-missing)
+        [ -n "${INPUT_DETECT:-}" ] && args+=(--detect "${INPUT_DETECT}")
         [ -n "${INPUT_JOB_TIMING:-}" ] && args+=(--job-timing "${INPUT_JOB_TIMING}")
         [ -n "${INPUT_COMMENT:-}" ] && args+=(--comment "${INPUT_COMMENT}")
         [ -n "${INPUT_STEP_SUMMARY:-}" ] && args+=(--step-summary "${INPUT_STEP_SUMMARY}")
