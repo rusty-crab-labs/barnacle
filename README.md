@@ -64,22 +64,16 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Rust cache
-        id: cache
-        uses: Swatinem/rust-cache@v2
-
       - name: Run nextest and coverage
-        run: cargo llvm-cov nextest --lcov --output-path coverage/lcov.info --profile ci
+        run: cargo llvm-cov nextest --lcov --output-path lcov.info --profile ci
 
-      - name: Audit Rust CI
+      - name: Audit CI
         if: always()
         uses: rusty-crab-labs/barnacle@v0
-        with:
-          flag: rust
-          junit: target/nextest/ci/junit.xml
-          coverage: coverage/lcov.info
-          cache-hit: ${{ steps.cache.outputs.cache-hit }}
 ```
+
+Barnacle finds the job's reports when you name none; see
+[Report paths](#report-paths).
 
 `actions: read` lets barnacle read its job from the Actions API: the job's
 duration so far, its step durations, and its cache steps, which fill the
@@ -95,6 +89,38 @@ SHA instead if you need immutable, reproducible runs.
 
 Running several jobs or a matrix, or writing the comment from one downstream
 job: see [Multiple jobs](https://docs.barnacleci.dev/multiple-jobs).
+
+## Report paths
+
+With `junit`, `tests` and `coverage` all empty, barnacle reads the reports it
+finds under the working directory at the paths these tools write them to:
+
+| Tool                     | Report                                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------- |
+| `cargo nextest`          | `target/nextest/<profile>/junit.xml`, with `[profile.<profile>.junit] path = "junit.xml"` |
+| pytest                   | `junit.xml`, with `--junitxml=junit.xml`                                                  |
+| Vitest                   | `junit.xml`, with `--reporter=junit --outputFile=junit.xml`                               |
+| `jest-junit`             | `junit.xml`                                                                               |
+| gotestsum                | `junit.xml`, with `--junitfile junit.xml`                                                 |
+| Maven Surefire, Failsafe | `target/surefire-reports/TEST-*.xml`, `target/failsafe-reports/TEST-*.xml`                |
+| Gradle                   | `build/test-results/<task>/TEST-*.xml`                                                    |
+| LCOV                     | `lcov.info`, for example `coverage/lcov.info` from Vitest or Jest                         |
+| Cobertura                | `coverage.xml` (`pytest-cov`), `cobertura-coverage.xml`, `cobertura.xml`                  |
+
+Each name matches in any directory, so `ui/junit.xml` and
+`packages/api/coverage/lcov.info` are found too. The search skips hidden
+directories, `node_modules`, `vendor` and `venv`, and files tracked by git,
+such as test fixtures. When git cannot list the tracked files, for example
+when it is not installed or refuses the repository, the step warns and reads
+every match.
+
+The search reads any matching file, including one an earlier run left: a
+report in a restored `target/` cache is read as this job's. Name the report
+paths when a cache or an earlier step can leave old reports behind.
+
+Naming any report path turns the search off. When the search finds nothing,
+the step warns and lists the paths it searched; set `fail-on-missing: true` to
+fail instead, or `detect: false` for a job without reports.
 
 ## Supported Formats
 
@@ -156,7 +182,6 @@ steps:
     if: always()
     uses: rusty-crab-labs/barnacle@v0
     with:
-      junit: target/nextest/ci/junit.xml
       ingest: true
 ```
 
@@ -191,6 +216,9 @@ barnacle analyze \
   --junit target/nextest/ci/junit.xml \
   --coverage coverage/lcov.info \
   --out rust-summary.json
+
+# Or read the reports found at the paths in Report paths
+barnacle analyze --job-timing false --detect true --out rust-summary.json
 
 # In a downstream job: replace lower-bound timings with exact ones
 barnacle refresh --summary "*-summary.json" --repo owner/repo --run-id 123456

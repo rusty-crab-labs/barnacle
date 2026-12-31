@@ -1468,6 +1468,122 @@ fn run_marks_known_flaky_failures_in_the_summary() {
 }
 
 #[test]
+fn run_reads_the_reports_it_finds_when_none_are_named() {
+    let dir = temp_dir("detect");
+    copy_fixture(
+        "nextest-junit.xml",
+        &dir.join("target/nextest/ci/junit.xml"),
+    );
+    copy_fixture("lcov.info", &dir.join("coverage/lcov.info"));
+
+    let output = detect_cmd(&dir, &["--detect", "true"]).output().unwrap();
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    let junit = Path::new("target/nextest/ci/junit.xml");
+    let lcov = Path::new("coverage/lcov.info");
+    let found = format!("found reports: {}, {}", junit.display(), lcov.display());
+    assert!(stderr.contains(&found), "{stderr}");
+    let summary = read_summary(&dir.join("summary.json"));
+    assert!(summary.tests.is_some_and(|t| t.total > 0));
+    assert!(summary.coverage.is_some());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn run_without_found_reports_fails_unless_allowed_and_is_off_by_default() {
+    let dir = temp_dir("detect-none");
+
+    let failed = detect_cmd(&dir, &["--detect", "true"]).output().unwrap();
+    assert!(!failed.status.success());
+    let stderr = String::from_utf8(failed.stderr).unwrap();
+    assert!(
+        stderr.contains("none found; searched tests: **/junit.xml"),
+        "{stderr}"
+    );
+
+    let allowed = detect_cmd(&dir, &["--detect", "true", "--allow-missing"])
+        .output()
+        .unwrap();
+    assert!(allowed.status.success());
+    let stderr = String::from_utf8(allowed.stderr).unwrap();
+    assert!(
+        stderr.contains("warning: no report paths given"),
+        "{stderr}"
+    );
+    assert!(read_summary(&dir.join("summary.json")).tests.is_none());
+
+    let off = detect_cmd(&dir, &[]).output().unwrap();
+    assert!(off.status.success());
+    assert!(String::from_utf8(off.stderr).unwrap().is_empty());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn run_skips_a_found_report_it_cannot_parse() {
+    let dir = temp_dir("detect-bad");
+    fs::write(dir.join("junit.xml"), "<testsuite").unwrap();
+    fs::write(dir.join("coverage.xml"), "<coverage").unwrap();
+    copy_fixture("lcov.info", &dir.join("lcov.info"));
+
+    let output = detect_cmd(&dir, &["--detect", "true"]).output().unwrap();
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    for expected in [
+        "skipping a found report: failed to parse test report junit.xml",
+        "skipping a found report: failed to parse coverage file coverage.xml",
+    ] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    let summary = read_summary(&dir.join("summary.json"));
+    assert!(summary.tests.is_none());
+    assert!(summary.coverage.is_some());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn run_warns_when_git_cannot_say_which_found_reports_it_tracks() {
+    let dir = temp_dir("detect-git");
+    copy_fixture("lcov.info", &dir.join("lcov.info"));
+
+    // Not a git work tree, then no git on PATH.
+    for path in [None, Some("")] {
+        let mut cmd = detect_cmd(&dir, &["--detect", "true"]);
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
+        let output = cmd.output().unwrap();
+
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("could not check which found reports git tracks"),
+            "{stderr}"
+        );
+        assert!(read_summary(&dir.join("summary.json")).coverage.is_some());
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn run_reads_only_the_named_reports_when_one_is_named() {
+    let dir = temp_dir("detect-named");
+    copy_fixture("nextest-junit.xml", &dir.join("junit.xml"));
+    copy_fixture("lcov.info", &dir.join("lcov.info"));
+
+    let output = detect_cmd(&dir, &["--detect", "true", "--coverage", "lcov.info"])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let summary = read_summary(&dir.join("summary.json"));
+    assert!(summary.tests.is_none());
+    assert!(summary.coverage.is_some());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn run_uploads_when_ingest_is_enabled() {
     let (base, server) = serve_ingest("200 OK", Vec::new());
     let dir = temp_dir("run-ingest");
@@ -1590,4 +1706,21 @@ fn run_writes_the_comment_and_points_at_the_missing_permission() {
         // The CLI goes on to write the comment itself.
         assert!(stderr.contains("GITHUB_TOKEN is unset"), "{stderr}");
     }
+}
+
+/// `run` in `dir`, naming no reports unless `extra` does.
+fn detect_cmd(dir: &Path, extra: &[&str]) -> Command {
+    let mut cmd = barnacle_cmd();
+    cmd.current_dir(dir)
+        .args(["run", "--comment", "false", "--step-summary", "false"])
+        .args(["--job-timing", "false", "--out", "summary.json"])
+        .args(extra)
+        .env_remove("GITHUB_JOB")
+        .env_remove("GITHUB_EVENT_PATH");
+    cmd
+}
+
+fn copy_fixture(name: &str, to: &Path) {
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::copy(fixture(name), to).unwrap();
 }

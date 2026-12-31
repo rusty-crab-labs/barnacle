@@ -1,3 +1,4 @@
+mod detect;
 pub mod github;
 pub mod ingest;
 pub mod report;
@@ -7,7 +8,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -103,9 +104,15 @@ struct AnalyzeArgs {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     job_timing: bool,
 
-    /// Warn instead of failing when a file glob matches zero files.
+    /// Warn instead of failing when a file glob matches zero files, or when
+    /// detection finds no report.
     #[arg(long, default_value_t = false)]
     allow_missing: bool,
+
+    /// Look for reports at common paths when --junit, --tests and --coverage
+    /// are all omitted.
+    #[arg(long, default_value_t = false, action = clap::ArgAction::Set)]
+    detect: bool,
 
     /// Override the commit SHA recorded in the summary.
     #[arg(long)]
@@ -346,38 +353,50 @@ fn analyze(args: &AnalyzeArgs) -> Result<Analysis> {
     summary.run_attempt = args.run_attempt;
     summary.head_sha = resolve_head_sha(args.head_sha.as_deref());
 
+    let paths = report_paths(args)?;
+    let junit_cases = paths.junit.iter().map(|path| {
+        read_report(
+            path,
+            paths.detected,
+            "JUnit file",
+            "JUnit XML",
+            junit::parse,
+        )
+    });
+    let test_cases = paths.tests.iter().map(|path| {
+        read_report(
+            path,
+            paths.detected,
+            "test report",
+            "test report",
+            parse_tests,
+        )
+    });
     let mut all_cases = Vec::new();
     let mut saw_test_input = false;
-    for path in expand_patterns(&args.junit, args.allow_missing)? {
-        saw_test_input = true;
-        let raw = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read JUnit file {}", path.display()))?;
-        let cases = junit::parse(&raw)
-            .with_context(|| format!("failed to parse JUnit XML {}", path.display()))?;
-        all_cases.extend(cases);
-    }
-    for path in expand_patterns(&args.tests, args.allow_missing)? {
-        saw_test_input = true;
-        let raw = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read test report {}", path.display()))?;
-        let cases = parse_tests(&raw)
-            .with_context(|| format!("failed to parse test report {}", path.display()))?;
-        all_cases.extend(cases);
+    for cases in junit_cases.chain(test_cases) {
+        if let Some(cases) = cases? {
+            saw_test_input = true;
+            all_cases.extend(cases);
+        }
     }
     if saw_test_input {
         summary.tests = Some(TestSummary::from_cases(&all_cases));
     }
 
-    let cov_paths = expand_patterns(&args.coverage, args.allow_missing)?;
-    if !cov_paths.is_empty() {
-        let mut reports = Vec::with_capacity(cov_paths.len());
-        for path in cov_paths {
-            let raw = fs::read_to_string(&path)
-                .with_context(|| format!("failed to read coverage file {}", path.display()))?;
-            let report = parse_coverage(&raw)
-                .with_context(|| format!("failed to parse coverage file {}", path.display()))?;
+    let mut reports = Vec::with_capacity(paths.coverage.len());
+    for path in &paths.coverage {
+        if let Some(report) = read_report(
+            path,
+            paths.detected,
+            "coverage file",
+            "coverage file",
+            parse_coverage,
+        )? {
             reports.push(report);
         }
+    }
+    if !reports.is_empty() {
         summary.coverage = Some(coverage::summarize(&reports));
     }
 
@@ -420,6 +439,82 @@ fn analyze(args: &AnalyzeArgs) -> Result<Analysis> {
         summary,
         cases: all_cases,
     })
+}
+
+struct ReportPaths {
+    junit: Vec<PathBuf>,
+    tests: Vec<PathBuf>,
+    coverage: Vec<PathBuf>,
+    detected: bool,
+}
+
+fn report_paths(args: &AnalyzeArgs) -> Result<ReportPaths> {
+    let named = [&args.junit, &args.tests, &args.coverage]
+        .into_iter()
+        .any(|raw| raw.iter().any(|r| pattern_lines(r).next().is_some()));
+    if named || !args.detect {
+        return Ok(ReportPaths {
+            junit: expand_patterns(&args.junit, args.allow_missing)?,
+            tests: expand_patterns(&args.tests, args.allow_missing)?,
+            coverage: expand_patterns(&args.coverage, args.allow_missing)?,
+            detected: false,
+        });
+    }
+    let found = detect::detect(Path::new("."));
+    if let Some(err) = &found.git_error {
+        warn(&format!(
+            "could not check which found reports git tracks, so committed test \
+             fixtures may be read as reports ({err})"
+        ));
+    }
+    if found.is_empty() {
+        let msg = format!(
+            "no report paths given and none found; searched {}",
+            detect::SEARCHED
+        );
+        if !args.allow_missing {
+            bail!(msg);
+        }
+        warn(&msg);
+    } else {
+        let list: Vec<_> = found
+            .tests
+            .iter()
+            .chain(&found.coverage)
+            .map(|p| p.display().to_string())
+            .collect();
+        eprintln!("barnacle: found reports: {}", list.join(", "));
+    }
+    Ok(ReportPaths {
+        junit: Vec::new(),
+        tests: found.tests,
+        coverage: found.coverage,
+        detected: true,
+    })
+}
+
+/// Reads and parses one report. A detected report that fails is skipped with
+/// a warning instead: the job did not name it, so it may not be a report.
+fn read_report<T>(
+    path: &Path,
+    detected: bool,
+    file: &str,
+    format: &str,
+    parse: impl FnOnce(&str) -> barnacle_core::Result<T>,
+) -> Result<Option<T>> {
+    let parsed = fs::read_to_string(path)
+        .with_context(|| format!("failed to read {file} {}", path.display()))
+        .and_then(|raw| {
+            parse(&raw).with_context(|| format!("failed to parse {format} {}", path.display()))
+        });
+    match parsed {
+        Ok(report) => Ok(Some(report)),
+        Err(err) if detected => {
+            warn(&format!("skipping a found report: {err:#}"));
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn cmd_ingest(args: &IngestCommandArgs) {
@@ -732,11 +827,7 @@ fn read_summaries(patterns: &[String]) -> Result<Vec<JobSummary>> {
 fn expand_patterns(raw_patterns: &[String], allow_missing: bool) -> Result<Vec<PathBuf>> {
     let mut resolved = BTreeSet::new();
     for raw in raw_patterns {
-        for pat in raw
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        {
+        for pat in pattern_lines(raw) {
             let literal = PathBuf::from(pat);
             if literal.is_file() {
                 resolved.insert(literal);
@@ -762,7 +853,14 @@ fn expand_patterns(raw_patterns: &[String], allow_missing: bool) -> Result<Vec<P
     Ok(resolved.into_iter().collect())
 }
 
-fn write_output(path: Option<&std::path::Path>, contents: &str) -> Result<()> {
+/// The patterns in one newline-separated input, without blank and `#` lines.
+fn pattern_lines(raw: &str) -> impl Iterator<Item = &str> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+fn write_output(path: Option<&Path>, contents: &str) -> Result<()> {
     match path {
         Some(path) => {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
