@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to Barnacle are documented in this file.
+## 0.5.3 (2026-12-31)
+
+### Features
+
+- detect report paths when none are given
+
 ## 0.5.2 (2026-12-28)
 
 ### Fixes
