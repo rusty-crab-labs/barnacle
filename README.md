@@ -62,7 +62,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Install cargo-llvm-cov and cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
 
       - name: Run nextest and coverage
         run: cargo llvm-cov nextest --lcov --output-path lcov.info --profile ci
@@ -70,6 +80,14 @@ jobs:
       - name: Audit CI
         if: always()
         uses: rusty-crab-labs/barnacle@v0
+```
+
+The test results come from nextest's JUnit report, which only a profile
+that names it writes. Add the `ci` profile to `.config/nextest.toml`:
+
+```toml
+[profile.ci.junit]
+path = "junit.xml"
 ```
 
 Barnacle finds the job's reports when you name none; see
