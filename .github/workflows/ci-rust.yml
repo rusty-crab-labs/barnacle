@@ -56,6 +56,10 @@ jobs:
       - name: Set up Rust cache
         id: cache
         uses: Swatinem/rust-cache@v2
+        with:
+          # The key does not cover this file. A new prefix starts a cache
+          # that holds the debug dependencies of the dogfooding build.
+          prefix-key: v1-rust
 
       - name: Install cargo-llvm-cov and cargo-nextest
         uses: taiki-e/install-action@v2
@@ -85,17 +89,18 @@ jobs:
           disable_search: true
           token: ${{ secrets.CODECOV_TOKEN }}
 
-      - name: Build release CLI for dogfooding
+      - name: Build CLI for dogfooding
         # The audit step runs on failure too (that is barnacle's point), so
-        # the binary it needs must build even after a failing test step.
+        # the binary it needs must build even after a failing test step. A
+        # debug build: the release profile's LTO took 12 to 18 s a run.
         if: always()
-        run: cargo build --release --locked -p barnacle_cli
+        run: cargo build --locked -p barnacle_cli
 
       - name: Audit CI run with barnacle
         if: always()
         uses: ./
         with:
-          binary: ${{ github.workspace }}/target/release/barnacle
+          binary: ${{ github.workspace }}/target/debug/barnacle
           flag: rust
           cache-hit: ${{ steps.cache.outputs.cache-hit }}
           ingest: true
