@@ -772,6 +772,12 @@ fn cmd_run(args: &RunArgs) -> Result<()> {
     Ok(())
 }
 
+/// Concurrent comment writes only happen between jobs of a workflow, so
+/// only a run inside GitHub Actions checks the comment after writing it.
+fn comment_verify_delay(github_actions: Option<&str>) -> Option<Duration> {
+    (github_actions == Some("true")).then_some(COMMENT_VERIFY_DELAY)
+}
+
 fn post_sticky(
     api_url: &str,
     token: &str,
@@ -782,9 +788,8 @@ fn post_sticky(
     strict_permissions: bool,
 ) -> Result<()> {
     let mut client = GitHubClient::new(api_url, token);
-    // Concurrent comment writes only happen between jobs of a workflow.
-    if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
-        client = client.with_comment_verify(COMMENT_VERIFY_DELAY);
+    if let Some(delay) = comment_verify_delay(std::env::var("GITHUB_ACTIONS").ok().as_deref()) {
+        client = client.with_comment_verify(delay);
     }
     match client.upsert_sticky_comment(repo, pr_number, incoming, repo_url)? {
         UpsertOutcome::Created { url } => eprintln!("barnacle: created PR comment {url}"),
@@ -969,7 +974,20 @@ fn job_timing_warning(err: &anyhow::Error) -> String {
 mod tests {
     use barnacle_core::model::{CacheStatus, JobSummary, JobTiming};
 
-    use crate::{job_timing_warning, matrix_job_name, refresh_files, refresh_timings};
+    use crate::{
+        COMMENT_VERIFY_DELAY, comment_verify_delay, job_timing_warning, matrix_job_name,
+        refresh_files, refresh_timings,
+    };
+
+    #[test]
+    fn comment_verify_runs_inside_github_actions_only() {
+        assert_eq!(
+            comment_verify_delay(Some("true")),
+            Some(COMMENT_VERIFY_DELAY)
+        );
+        assert_eq!(comment_verify_delay(Some("false")), None);
+        assert_eq!(comment_verify_delay(None), None);
+    }
 
     #[test]
     fn matrix_job_name_appends_values_in_definition_order() {
