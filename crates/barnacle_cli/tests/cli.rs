@@ -416,9 +416,10 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
         // Job 1 (`run`): GET jobs, POST viewer, GET comments, POST comment.
         // Job 2 (`run`): GET jobs (unmatched job warning), POST viewer, GET
         //                comments (2 own markers), PATCH primary, DELETE
-        //                duplicate, then (inside GitHub Actions) GET comments
-        //                to check its results were kept.
-        for _ in 0..10 {
+        //                duplicate. Outside GitHub Actions it skips the check
+        //                after writing, which waits 3 s; the unit tests of
+        //                `GitHubClient` cover that check.
+        for _ in 0..9 {
             let (mut stream, _) = listener.accept().unwrap();
             let (method, path, body) = read_http_request(&mut stream);
             let mut st = server_state.lock().unwrap();
@@ -580,7 +581,6 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
         .env("RUNNER_NAME", "runner-unmatched")
         .env("GITHUB_EVENT_PATH", &event_file)
         .env("GITHUB_STEP_SUMMARY", &step_summary)
-        .env("GITHUB_ACTIONS", "true")
         .status()
         .unwrap();
     assert!(status2.success());
