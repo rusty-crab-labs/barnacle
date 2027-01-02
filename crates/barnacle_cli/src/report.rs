@@ -63,9 +63,9 @@ pub fn config_note(path: &str, problems: &[Problem]) -> Block {
 }
 
 /// The view of `jobs`, the same for the step summary and the PR comment.
-pub fn summary_view(jobs: &[JobSummary], repo_url: Option<&str>) -> SummaryView {
+pub fn summary_view(jobs: &[JobSummary], repo_url: Option<&str>, columns: Columns) -> SummaryView {
     let results: Vec<JobResult> = jobs.iter().map(job_result).collect();
-    barnacle_report::summary_view(&results, repo_url)
+    barnacle_report::summary_view(&results, repo_url, columns)
 }
 
 pub fn job_result(job: &JobSummary) -> JobResult {
@@ -136,7 +136,7 @@ fn known_flaky_note(verdict: &KnownFlaky) -> Option<String> {
 /// Renders human-facing Markdown without an embedded state footer (used for
 /// `barnacle render`, `just demo`, and `$GITHUB_STEP_SUMMARY`).
 pub fn render_markdown(jobs: &[JobSummary], repo_url: Option<&str>) -> String {
-    summary_view(jobs, repo_url)
+    summary_view(jobs, repo_url, Columns::default())
         .to_document(SUMMARY_MARKER)
         .render()
 }
@@ -168,8 +168,7 @@ pub fn render_sticky_comment(
     repo_url: Option<&str>,
     layout: &Layout,
 ) -> String {
-    let mut view = summary_view(jobs, repo_url);
-    view.columns = layout.columns;
+    let mut view = summary_view(jobs, repo_url, layout.columns);
     view.notes.extend(layout.notes.iter().cloned());
     let mut doc = view.to_document(SUMMARY_MARKER);
     if !jobs.is_empty() {
@@ -358,7 +357,7 @@ mod tests {
 
         let ui_job = sample_job("ui", "abcdef1234567", false);
         let merged = merge_summaries(extracted, vec![ui_job]);
-        let view = summary_view(&merged, None);
+        let view = summary_view(&merged, None, Columns::default());
         assert_eq!(view.rows.len(), 2);
         let totals = view.totals.as_ref().unwrap();
         assert_eq!(totals.job_count, 2);
@@ -404,14 +403,14 @@ mod tests {
         };
         // Two parallel jobs overlapping by 30s: 2m of compute in 1m 30s.
         let jobs = [timed("rust", Some(1_000)), timed("ui", Some(31_000))];
-        let view = summary_view(&jobs, None);
+        let view = summary_view(&jobs, None, Columns::default());
         let totals = view.totals.as_ref().unwrap();
         assert_eq!(totals.compute.as_deref(), Some("2m 00s"));
         assert_eq!(totals.wall.as_deref(), Some("1m 30s"));
         assert!(render_markdown(&jobs, None).contains("| **1m 30s** wall, 2m 00s compute |"));
 
         let jobs = [timed("rust", Some(1_000)), timed("ui", None)];
-        let view = summary_view(&jobs, None);
+        let view = summary_view(&jobs, None, Columns::default());
         assert_eq!(view.totals.as_ref().unwrap().wall, None);
         assert!(render_markdown(&jobs, None).contains("| **2m 00s** compute |"));
     }
@@ -433,7 +432,9 @@ mod tests {
             timed("rust", 2, 300_000),
             timed("ui", 2, 310_000),
         ];
-        let totals = summary_view(&jobs, None).totals.unwrap();
+        let totals = summary_view(&jobs, None, Columns::default())
+            .totals
+            .unwrap();
         assert_eq!(totals.wall.as_deref(), Some("40.0s"));
         assert_eq!(totals.compute.as_deref(), Some("1m 30s"));
 
@@ -441,7 +442,9 @@ mod tests {
         let mut other_run = timed("go", 1, 250_000);
         other_run.run_id = Some(8);
         let jobs = [timed("rust", 2, 300_000), other_run];
-        let totals = summary_view(&jobs, None).totals.unwrap();
+        let totals = summary_view(&jobs, None, Columns::default())
+            .totals
+            .unwrap();
         assert_eq!(totals.wall.as_deref(), Some("1m 20s"));
     }
 
@@ -454,7 +457,7 @@ mod tests {
             job
         };
         let jobs = [on("Test (macos)"), on("Test (ubuntu)")];
-        let view = summary_view(&jobs, None);
+        let view = summary_view(&jobs, None, Columns::default());
 
         assert_eq!(view.total_failed, 2);
         assert_eq!(view.failures.len(), 1);
@@ -536,7 +539,7 @@ mod tests {
 
         // Exact job URL from the jobs API wins and renders as a linked code span.
         let exact = sample_job("rust", "abcdef1", false);
-        let view = summary_view(std::slice::from_ref(&exact), base);
+        let view = summary_view(std::slice::from_ref(&exact), base, Columns::default());
         assert_eq!(
             view.rows[0].url.as_deref(),
             Some("https://github.com/o/r/actions/runs/99/job/rust")
@@ -551,7 +554,7 @@ mod tests {
         // No job URL: fall back to the run page from run_id + repo URL.
         let mut no_url = sample_job("go", "abcdef1", false);
         no_url.job.as_mut().unwrap().url = None;
-        let view = summary_view(std::slice::from_ref(&no_url), base);
+        let view = summary_view(std::slice::from_ref(&no_url), base, Columns::default());
         assert_eq!(
             view.rows[0].url.as_deref(),
             Some("https://github.com/o/r/actions/runs/99")
@@ -560,7 +563,7 @@ mod tests {
         // No repo URL and no job URL: no link.
         let mut bare = sample_job("py", "abcdef1", false);
         bare.job.as_mut().unwrap().url = None;
-        let view = summary_view(std::slice::from_ref(&bare), None);
+        let view = summary_view(std::slice::from_ref(&bare), None, Columns::default());
         assert_eq!(view.rows[0].url, None);
     }
 
@@ -623,7 +626,7 @@ mod tests {
         // byte slice that splits a codepoint.
         let mut job = JobSummary::new("rust", "rust");
         job.head_sha = Some("\u{e9}".repeat(8));
-        let view = summary_view(std::slice::from_ref(&job), None);
+        let view = summary_view(std::slice::from_ref(&job), None, Columns::default());
         assert_eq!(view.commit.unwrap().short_sha, "\u{e9}".repeat(7));
     }
 }

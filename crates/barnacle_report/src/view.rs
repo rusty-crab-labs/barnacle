@@ -215,11 +215,8 @@ impl SummaryView {
             ),
             rows: table_rows,
         });
-        // They explain the changes in the coverage and duration cells.
-        if self.columns.coverage || self.columns.duration {
-            for note in &self.baseline_notes {
-                doc.push(Block::Paragraph(note.clone()));
-            }
+        for note in &self.baseline_notes {
+            doc.push(Block::Paragraph(note.clone()));
         }
         for note in &self.notes {
             doc.push(note.clone());
@@ -544,7 +541,6 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("Duration compares with `main`."), "{md}");
-        // Without coverage and duration cells, nothing to explain.
         let md = view(Columns {
             tests: true,
             coverage: false,
@@ -552,7 +548,6 @@ mod tests {
             cache: true,
         });
         assert!(md.contains("| Job | Flag | Tests | Cache |"), "{md}");
-        assert!(!md.contains("compares with"), "{md}");
     }
 
     #[test]
