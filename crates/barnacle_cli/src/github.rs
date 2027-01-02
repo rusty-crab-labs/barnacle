@@ -952,6 +952,7 @@ mod tests {
             columns: Columns {
                 tests: true,
                 coverage: false,
+                queue: false,
                 duration: false,
                 cache: false,
             },
