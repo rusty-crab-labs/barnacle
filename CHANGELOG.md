@@ -1,6 +1,16 @@
 # Changelog
 
 All notable changes to Barnacle are documented in this file.
+## 0.11.0 (2027-01-02)
+
+### Breaking Changes
+
+- read Jest JSON
+
+### Fixes
+
+- count repeated reruns
+
 ## 0.10.0 (2027-01-02)
 
 ### Breaking Changes
