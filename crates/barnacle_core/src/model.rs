@@ -13,6 +13,13 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_LISTED_TESTS: usize = 20;
 pub const SLOWEST_TESTS: usize = 5;
 pub const SLOWEST_STEPS: usize = 3;
+/// Cap on the shared failure messages counted per job (ADR-0008).
+pub const MAX_FAILURE_MESSAGES: usize = 5;
+/// Failed tests of one job that must share a message for the report to
+/// group them (ADR-0008).
+pub const MIN_GROUPED_FAILURES: u64 = 5;
+/// Listed failures of a grouped message: the tests its group names.
+pub const GROUPED_TESTS_LISTED: usize = 3;
 const MESSAGE_MAX_CHARS: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -122,6 +129,17 @@ pub struct TestSummary {
     pub flaky_tests: Vec<TestRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slowest: Vec<TestRef>,
+    /// Messages shared by two or more failed tests, counted over every
+    /// failure rather than only the listed ones, most common first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failure_messages: Vec<MessageCount>,
+}
+
+/// Failed tests of one job that share a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageCount {
+    pub message: String,
+    pub count: u64,
 }
 
 impl TestSummary {
@@ -139,12 +157,9 @@ impl TestSummary {
                 summary.flaky += 1;
             }
         }
-        summary.failures = cases
-            .iter()
-            .filter(|c| c.status == TestStatus::Failed)
-            .take(MAX_LISTED_TESTS)
-            .map(TestRef::from)
-            .collect();
+        let failure_messages = failure_messages(cases);
+        summary.failures = listed_failures(cases, &failure_messages);
+        summary.failure_messages = failure_messages;
         summary.flaky_tests = cases
             .iter()
             .filter(|c| c.is_flaky())
@@ -374,7 +389,8 @@ impl JobSummary {
         }
     }
 
-    /// Drops per-test and per-step lists, keeping only counts.
+    /// Drops per-test and per-step lists, keeping only counts, the shared
+    /// failure messages included.
     pub fn compact(&self) -> Self {
         let mut job = self.clone();
         if let Some(tests) = job.tests.as_mut() {
@@ -387,6 +403,71 @@ impl JobSummary {
         }
         job
     }
+}
+
+/// The failed tests to list: the first [`GROUPED_TESTS_LISTED`] of each
+/// message the report groups, the names its group shows, then other
+/// failures in order up to [`MAX_LISTED_TESTS`].
+fn listed_failures(cases: &[TestCase], shared: &[MessageCount]) -> Vec<TestRef> {
+    let mut left: BTreeMap<&str, usize> = shared
+        .iter()
+        .filter(|m| m.count >= MIN_GROUPED_FAILURES)
+        .map(|m| (m.message.as_str(), GROUPED_TESTS_LISTED))
+        .collect();
+    let failed: Vec<&TestCase> = cases
+        .iter()
+        .filter(|c| c.status == TestStatus::Failed)
+        .collect();
+    let grouped: Vec<bool> = failed
+        .iter()
+        .map(
+            |c| match c.message.as_deref().and_then(|m| left.get_mut(m)) {
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    true
+                }
+                _ => false,
+            },
+        )
+        .collect();
+    let mut other_left = MAX_LISTED_TESTS.saturating_sub(grouped.iter().filter(|&&g| g).count());
+    failed
+        .into_iter()
+        .zip(grouped)
+        .filter(|(c, is_grouped)| {
+            if *is_grouped {
+                return true;
+            }
+            let shared = c.message.as_deref().is_some_and(|m| left.contains_key(m));
+            if shared || other_left == 0 {
+                return false;
+            }
+            other_left -= 1;
+            true
+        })
+        .map(|(c, _)| TestRef::from(c))
+        .collect()
+}
+
+fn failure_messages(cases: &[TestCase]) -> Vec<MessageCount> {
+    let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
+    for case in cases.iter().filter(|c| c.status == TestStatus::Failed) {
+        if let Some(message) = &case.message {
+            *counts.entry(message).or_default() += 1;
+        }
+    }
+    let mut shared: Vec<MessageCount> = counts
+        .into_iter()
+        .filter(|&(_, count)| count > 1)
+        .map(|(message, count)| MessageCount {
+            message: message.to_owned(),
+            count,
+        })
+        .collect();
+    // Stable, so equal counts keep the map's message order.
+    shared.sort_by_key(|m| std::cmp::Reverse(m.count));
+    shared.truncate(MAX_FAILURE_MESSAGES);
+    shared
 }
 
 pub fn ratio(covered: u64, total: u64) -> Option<f64> {
@@ -445,6 +526,84 @@ mod tests {
         assert_eq!(s.flaky_tests[0].name, "flaky");
         let slowest: Vec<_> = s.slowest.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(slowest, ["b", "a", "flaky"]);
+    }
+
+    #[test]
+    fn counts_shared_messages_of_every_failure() {
+        let failed = |name: &str, message: Option<&str>| TestCase {
+            message: message.map(Into::into),
+            ..case(name, TestStatus::Failed, 0)
+        };
+        let mut cases: Vec<TestCase> = (0..30)
+            .map(|i| failed(&format!("t{i}"), Some("download failed")))
+            .collect();
+        for (i, message) in ["b", "b", "a", "a", "c", "c", "d", "d", "e", "e"]
+            .into_iter()
+            .enumerate()
+        {
+            cases.push(failed(&format!("m{i}"), Some(message)));
+        }
+        cases.push(failed("once", Some("unique")));
+        cases.push(failed("silent", None));
+        cases.push(TestCase {
+            message: Some("download failed".to_owned()),
+            ..case("passed", TestStatus::Passed, 0)
+        });
+
+        let s = TestSummary::from_cases(&cases);
+        let listed: Vec<&str> = s.failures.iter().map(|t| t.name.as_str()).collect();
+        let mut expected = vec!["t0", "t1", "t2"];
+        expected.extend(["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9"]);
+        expected.extend(["once", "silent"]);
+        assert_eq!(listed, expected);
+        let counts: Vec<(&str, u64)> = s
+            .failure_messages
+            .iter()
+            .map(|m| (m.message.as_str(), m.count))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                ("download failed", 30),
+                ("a", 2),
+                ("b", 2),
+                ("c", 2),
+                ("d", 2)
+            ]
+        );
+
+        let job = JobSummary {
+            tests: Some(s),
+            ..JobSummary::new("job", "flag")
+        };
+        let compact = job.compact();
+        assert_eq!(
+            compact.tests.as_ref().map(|t| t.failure_messages.len()),
+            Some(MAX_FAILURE_MESSAGES)
+        );
+        let old: TestSummary = serde_json::from_str(
+            r#"{"total":1,"passed":0,"failed":1,"skipped":0,"flaky":0,"duration_ms":0}"#,
+        )
+        .unwrap();
+        assert!(old.failure_messages.is_empty());
+    }
+
+    #[test]
+    fn lists_grouped_failures_ahead_of_later_ones() {
+        let failed = |name: String, message: &str| TestCase {
+            message: Some(message.to_owned()),
+            ..case(&name, TestStatus::Failed, 0)
+        };
+        let mut cases: Vec<TestCase> = (0..25)
+            .map(|i| failed(format!("u{i:02}"), &format!("mismatch {i}")))
+            .collect();
+        cases.extend((0..8).map(|i| failed(format!("oom{i}"), "out of memory")));
+
+        let s = TestSummary::from_cases(&cases);
+        let listed: Vec<&str> = s.failures.iter().map(|t| t.name.as_str()).collect();
+        let mut expected: Vec<String> = (0..17).map(|i| format!("u{i:02}")).collect();
+        expected.extend(["oom0", "oom1", "oom2"].map(String::from));
+        assert_eq!(listed, expected);
     }
 
     #[test]

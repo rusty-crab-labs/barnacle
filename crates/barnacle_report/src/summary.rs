@@ -5,10 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::format::{self, Cache};
 use crate::markdown::code;
-use crate::view::{CommitMeta, JobRow, JobSteps, ListedTest, SummaryView, TotalsRow};
+use crate::view::{CommitMeta, FailureGroup, JobRow, JobSteps, ListedTest, SummaryView, TotalsRow};
 
 /// Slowest tests listed in a summary.
 pub const SLOWEST_TESTS: usize = 5;
+/// Cap on the shared failure messages a job reports (ADR-0008).
+pub const MAX_FAILURE_MESSAGES: usize = 5;
+/// Failed tests of one job that must share a message for it to be grouped.
+pub const MIN_GROUPED_FAILURES: u64 = 5;
+/// Tests named in a group's bullet. A writer lists no more failures of a
+/// grouped message, so the rest of its list goes to other failures.
+pub const GROUPED_TESTS_LISTED: usize = 3;
 
 /// What one job reported for one flag.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,6 +66,38 @@ pub struct TestResults {
     pub failures: Vec<TestEntry>,
     pub flaky_tests: Vec<TestEntry>,
     pub slowest: Vec<TestEntry>,
+    /// Messages shared by two or more failed tests, counted over every
+    /// failure rather than only `failures`; see [`count_messages`]. Without
+    /// it, groups count only the listed failures.
+    pub failure_messages: Vec<MessageCount>,
+}
+
+/// Failed tests of one job that share a message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessageCount {
+    pub message: String,
+    pub count: u64,
+}
+
+/// The messages of a job's failed tests that two or more share, most
+/// common first, at most [`MAX_FAILURE_MESSAGES`].
+pub fn count_messages<'a>(messages: impl IntoIterator<Item = &'a str>) -> Vec<MessageCount> {
+    let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
+    for message in messages {
+        *counts.entry(message).or_default() += 1;
+    }
+    let mut shared: Vec<MessageCount> = counts
+        .into_iter()
+        .filter(|&(_, count)| count > 1)
+        .map(|(message, count)| MessageCount {
+            message: message.to_owned(),
+            count,
+        })
+        .collect();
+    // Stable, so equal counts keep the map's message order.
+    shared.sort_by_key(|m| std::cmp::Reverse(m.count));
+    shared.truncate(MAX_FAILURE_MESSAGES);
+    shared
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -293,7 +332,11 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
         wall: span.flatten().map(|(lo, hi)| format::duration(hi - lo)),
     });
 
-    let omitted_failures = sum_failed.saturating_sub(failures.len() as u64);
+    let failure_groups = group_by_message(jobs, &mut failures, multi_job);
+    let grouped: u64 = failure_groups.iter().map(|g| g.count).sum();
+    let omitted_failures = sum_failed
+        .saturating_sub(grouped)
+        .saturating_sub(failures.len() as u64);
     let failures = group_by_test(failures, multi_job, true);
     let flaky = group_by_test(flaky, multi_job, false);
 
@@ -308,6 +351,7 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
         notes: Vec::new(),
         total_failed: sum_failed,
         failed_jobs,
+        failure_groups,
         failures,
         omitted_failures,
         total_flaky: sum_flaky,
@@ -469,6 +513,77 @@ fn capitalize(text: &str) -> String {
     }
 }
 
+/// Groups the failures whose message at least [`MIN_GROUPED_FAILURES`]
+/// tests of one job share (ADR-0008), moving the listed ones out of
+/// `failures`. A group's count adds up its jobs, as the failed total does.
+/// A job's count of a message is the larger of its reported count and its
+/// listed failures with it: the report may omit a message, such as one past
+/// [`MAX_FAILURE_MESSAGES`] or one from an older writer.
+fn group_by_message<'a>(
+    jobs: &[JobResult],
+    failures: &mut Vec<(&'a JobResult, &'a TestEntry)>,
+    name_jobs: bool,
+) -> Vec<FailureGroup> {
+    // message -> (summed count, largest count in one job, job names)
+    let mut totals: BTreeMap<&str, (u64, u64, Vec<&str>)> = BTreeMap::new();
+    for job in jobs {
+        let Some(tests) = &job.tests else { continue };
+        let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
+        for message in tests.failures.iter().filter_map(|t| t.message.as_deref()) {
+            *counts.entry(message).or_default() += 1;
+        }
+        for shared in &tests.failure_messages {
+            let count = counts.entry(&shared.message).or_default();
+            *count = (*count).max(shared.count);
+        }
+        for (message, count) in counts {
+            let (sum, max, names) = totals.entry(message).or_default();
+            *sum += count;
+            *max = (*max).max(count);
+            if !names.contains(&job.job_name.as_str()) {
+                names.push(&job.job_name);
+            }
+        }
+    }
+    let mut shared: Vec<(&str, u64, Vec<&str>)> = totals
+        .into_iter()
+        .filter(|(_, (_, max, _))| *max >= MIN_GROUPED_FAILURES)
+        .map(|(message, (sum, _, names))| (message, sum, names))
+        .collect();
+    shared.sort_by_key(|g| std::cmp::Reverse(g.1));
+
+    shared
+        .into_iter()
+        .map(|(message, count, names)| {
+            let (listed, rest): (Vec<_>, Vec<_>) = std::mem::take(failures)
+                .into_iter()
+                .partition(|(_, entry)| entry.message.as_deref() == Some(message));
+            *failures = rest;
+            let mut tests = group_by_test(listed.clone(), false, false);
+            tests.truncate(GROUPED_TESTS_LISTED);
+            let shown = listed
+                .iter()
+                .filter(|(job, entry)| {
+                    tests
+                        .iter()
+                        .any(|t| t.flag == job.flag && t.name == entry.name)
+                })
+                .count() as u64;
+            FailureGroup {
+                message: message.to_owned(),
+                count,
+                jobs: if name_jobs {
+                    names.into_iter().map(str::to_owned).collect()
+                } else {
+                    Vec::new()
+                },
+                tests,
+                more: count.saturating_sub(shown),
+            }
+        })
+        .collect()
+}
+
 /// Lists each test once per flag and flaky verdict, with every job that
 /// reported it; the verdict is per job, so a test marked in one job only
 /// gets a bullet of its own there. The first occurrence keeps its duration
@@ -536,6 +651,7 @@ mod tests {
                 }],
                 flaky_tests: Vec::new(),
                 slowest: vec![entry("core::slow", 2_000), entry("core::breaks", 5)],
+                failure_messages: Vec::new(),
             }),
             coverage: Some(LineCoverage {
                 covered: 50,
@@ -822,5 +938,132 @@ mod tests {
         assert_eq!(view.rows[0].cache, "-");
         assert!(view.rows[0].url.is_none());
         assert!(view.failures[0].jobs.is_empty());
+    }
+
+    #[test]
+    fn counts_shared_messages() {
+        let mut messages = vec!["b", "a", "b", "once"];
+        messages.extend(["c", "c", "d", "d", "e", "e", "f", "f"]);
+        let counts: Vec<(String, u64)> = count_messages(messages)
+            .into_iter()
+            .map(|m| (m.message, m.count))
+            .collect();
+        let expected = [("b", 2), ("c", 2), ("d", 2), ("e", 2), ("f", 2)];
+        assert_eq!(counts, expected.map(|(m, c)| (m.to_owned(), c)));
+    }
+
+    #[test]
+    fn groups_a_message_shared_across_jobs_by_every_failure() {
+        let download = "download failed";
+        let shared = || {
+            vec![MessageCount {
+                message: download.to_owned(),
+                count: 30,
+            }]
+        };
+        let mut listed: Vec<(String, &str)> =
+            (0..19).map(|i| (format!("t{i}"), download)).collect();
+        listed.push(("other".to_owned(), "boom"));
+        let jobs = [
+            failing("linux", &listed, 31, shared()),
+            failing("macos", &listed, 31, shared()),
+        ];
+        let view = summary_view(&jobs, None);
+        assert_eq!(view.failure_groups.len(), 1);
+        let group = &view.failure_groups[0];
+        assert_eq!((group.message.as_str(), group.count), (download, 60));
+        assert_eq!(group.jobs, ["linux", "macos"]);
+        let names: Vec<&str> = group.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["t0", "t1", "t2"]);
+        assert!(group.tests.iter().all(|t| t.jobs.is_empty()));
+        assert_eq!(group.more, 54);
+        assert_eq!(view.failures.len(), 1);
+        assert_eq!(view.failures[0].name, "other");
+        assert_eq!(view.failures[0].jobs, ["linux", "macos"]);
+        assert_eq!(view.omitted_failures, 0);
+
+        let md = view.to_document("m").render();
+        let bullet = "- **60 tests failed with the same message** in `linux`, `macos` - \
+                      `download failed`: `[rust]` `t0`, `[rust]` `t1`, `[rust]` `t2` and 54 more\n\
+                      - `[rust]` `other` in `linux`, `macos` - `boom`\n\n";
+        assert!(md.contains(bullet), "{md}");
+    }
+
+    #[test]
+    fn groups_only_when_one_job_has_enough_failures() {
+        // One test failing in six jobs keeps its bullet naming them.
+        let one = [("breaks".to_owned(), "boom")];
+        let jobs: Vec<JobResult> = (0..6)
+            .map(|i| failing(&format!("j{i}"), &one, 1, Vec::new()))
+            .collect();
+        let view = summary_view(&jobs, None);
+        assert!(view.failure_groups.is_empty());
+        assert_eq!(view.failures[0].jobs.len(), 6);
+
+        let four: Vec<(String, &str)> = (0..4).map(|i| (format!("t{i}"), "boom")).collect();
+        let view = summary_view(&[failing("a", &four, 4, Vec::new())], None);
+        assert!(view.failure_groups.is_empty());
+        assert_eq!(view.failures.len(), 4);
+    }
+
+    #[test]
+    fn groups_listed_failures_without_reported_counts() {
+        // An older writer reports no counts; the listed failures still group
+        // and the rest stay omitted.
+        let five: Vec<(String, &str)> = (0..5).map(|i| (format!("t{i}"), "boom")).collect();
+        let view = summary_view(&[failing("a", &five, 9, Vec::new())], None);
+        assert_eq!(view.failure_groups.len(), 1);
+        let group = &view.failure_groups[0];
+        assert_eq!((group.count, group.more), (5, 2));
+        assert!(group.jobs.is_empty());
+        assert!(view.failures.is_empty());
+        assert_eq!(view.omitted_failures, 4);
+
+        // A group with none of its tests listed shows only the count.
+        let shared = vec![MessageCount {
+            message: "late".to_owned(),
+            count: 6,
+        }];
+        let view = summary_view(&[failing("a", &five, 20, shared)], None);
+        let shown: Vec<usize> = view.failure_groups.iter().map(|g| g.tests.len()).collect();
+        assert_eq!(shown, [0, 3]);
+        let md = view.to_document("m").render();
+        assert!(
+            md.contains("- **6 tests failed with the same message** - `late`\n"),
+            "{md}"
+        );
+        assert_eq!(view.omitted_failures, 9);
+    }
+
+    #[test]
+    fn names_a_job_once_for_all_its_flags() {
+        let five: Vec<(String, &str)> = (0..5).map(|i| (format!("t{i}"), "boom")).collect();
+        let mut ui = failing("a", &five, 5, Vec::new());
+        ui.flag = "ui".to_owned();
+        let view = summary_view(&[failing("a", &five, 5, Vec::new()), ui], None);
+        assert_eq!(view.failure_groups.len(), 1);
+        let group = &view.failure_groups[0];
+        assert_eq!((group.count, group.more), (10, 7));
+        assert_eq!(group.jobs, ["a"]);
+    }
+
+    fn failing(
+        name: &str,
+        listed: &[(String, &str)],
+        failed: u64,
+        failure_messages: Vec<MessageCount>,
+    ) -> JobResult {
+        let mut job = job(name, 1, Some(0));
+        let tests = job.tests.as_mut().unwrap();
+        tests.failed = failed;
+        tests.failures = listed
+            .iter()
+            .map(|(test, message)| TestEntry {
+                message: Some((*message).to_owned()),
+                ..entry(test, 0)
+            })
+            .collect();
+        tests.failure_messages = failure_messages;
+        job
     }
 }

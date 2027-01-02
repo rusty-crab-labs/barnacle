@@ -19,6 +19,9 @@ pub struct SummaryView {
     pub total_failed: u64,
     /// Jobs with at least one failed test.
     pub failed_jobs: usize,
+    /// Failures that share a message, listed before `failures`, which holds
+    /// the rest.
+    pub failure_groups: Vec<FailureGroup>,
     pub failures: Vec<ListedTest>,
     pub omitted_failures: u64,
     pub total_flaky: u64,
@@ -70,6 +73,42 @@ pub struct ListedTest {
     /// The API's flaky verdict, such as `known flaky: 4 flaky failures in
     /// 20 runs`.
     pub known_flaky: Option<String>,
+}
+
+/// Failed tests that share a message (ADR-0008).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureGroup {
+    pub message: String,
+    /// Failures with the message, added up over jobs.
+    pub count: u64,
+    /// Jobs with the message; empty when the summary has a single job.
+    pub jobs: Vec<String>,
+    /// The first tests with the message.
+    pub tests: Vec<ListedTest>,
+    /// Failures with the message beyond those of `tests`.
+    pub more: u64,
+}
+
+impl FailureGroup {
+    fn render_bullet(&self) -> String {
+        let mut line = bold(&format!(
+            "{} tests failed with the same message",
+            self.count
+        ));
+        if !self.jobs.is_empty() {
+            let names: Vec<String> = self.jobs.iter().map(|j| code(j)).collect();
+            line = format!("{line} in {}", names.join(", "));
+        }
+        line = format!("{line} - {}", code(&self.message));
+        if !self.tests.is_empty() {
+            let labels: Vec<String> = self.tests.iter().map(ListedTest::label).collect();
+            line = format!("{line}: {}", labels.join(", "));
+            if self.more > 0 {
+                line = format!("{line} and {} more", self.more);
+            }
+        }
+        line
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,9 +197,10 @@ impl SummaryView {
                 text: format!("Failed tests ({})", self.total_failed),
             });
             let mut items: Vec<String> = self
-                .failures
+                .failure_groups
                 .iter()
-                .map(ListedTest::render_bullet)
+                .map(FailureGroup::render_bullet)
+                .chain(self.failures.iter().map(ListedTest::render_bullet))
                 .collect();
             if self.omitted_failures > 0 {
                 items.push(italic(&format!(
@@ -373,6 +413,22 @@ mod tests {
             }],
             total_failed: 3,
             failed_jobs: 2,
+            failure_groups: vec![
+                FailureGroup {
+                    message: "download failed".into(),
+                    count: 70,
+                    jobs: vec!["a".into(), "b".into()],
+                    tests: vec![test("x"), test("y")],
+                    more: 68,
+                },
+                FailureGroup {
+                    message: "timed out".into(),
+                    count: 5,
+                    jobs: Vec::new(),
+                    tests: vec![test("z")],
+                    more: 0,
+                },
+            ],
             failures: vec![ListedTest {
                 jobs: vec!["a".into(), "b".into()],
                 message: Some("boom".into()),
@@ -397,7 +453,10 @@ mod tests {
             "| **Total (2 jobs)** | - | - | - | - | - |\n\nDuration compares with `main`.\n\n\
              `b` compares with `dev`.\n\n\
              > [!WARNING]\n> Check `a`.\n\n### Failed tests",
-            "- `[rust]` `breaks` (450ms) in `a`, `b` - known flaky: last flaky on 2026-11-30 \
+            "### Failed tests (3)\n\n- **70 tests failed with the same message** in `a`, `b` \
+             - `download failed`: `[rust]` `x`, `[rust]` `y` and 68 more\n\
+             - **5 tests failed with the same message** - `timed out`: `[rust]` `z`\n\
+             - `[rust]` `breaks` (450ms) in `a`, `b` - known flaky: last flaky on 2026-11-30 \
              - `boom`",
             "- _(2 more failed tests omitted)_",
             "### Flaky tests (1 passed on retry)\n\n- `[rust]` `retried` (450ms)",
