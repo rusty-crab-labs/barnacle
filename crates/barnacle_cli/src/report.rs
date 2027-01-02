@@ -100,6 +100,7 @@ pub fn job_result(job: &JobSummary) -> JobResult {
         timing: job.job.as_ref().map(|j| Timing {
             duration_ms: j.duration_ms,
             started_at_ms: j.started_at_ms,
+            queue_ms: None,
             cache: cache_label(j.cache_status),
             cache_restore_ms: j.cache_restore_ms,
             cache_save_ms: j.cache_save_ms,

@@ -1,5 +1,13 @@
 //! Cell and note text shared by every summary layout.
 
+use std::time::Duration;
+
+use crate::markdown::small;
+
+/// Below this, a job waited about as long as a free runner takes to pick it
+/// up, so its queue time is muted and compares with nothing.
+pub const SHORT_QUEUE: Duration = Duration::from_secs(20);
+
 /// Cache outcome of a job, as shown in the Cache column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cache {
@@ -72,6 +80,12 @@ pub fn duration(ms: u64) -> String {
         let secs = total_secs % 60;
         format!("{mins}m {secs:02}s")
     }
+}
+
+/// The Queue cell of a wait shorter than [`SHORT_QUEUE`], such as
+/// `<sub>4.0s</sub>`.
+pub fn short_queue(ms: u64) -> String {
+    small(&duration(ms))
 }
 
 /// The change of a duration from its baseline, such as `+3.5s`; `None`

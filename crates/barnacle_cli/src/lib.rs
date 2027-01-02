@@ -1105,6 +1105,7 @@ mod tests {
             timing: Some(barnacle_report::Timing {
                 duration_ms: 200_000,
                 started_at_ms: None,
+                queue_ms: None,
                 cache: barnacle_report::format::Cache::Hit,
                 cache_restore_ms: 0,
                 cache_save_ms: 0,

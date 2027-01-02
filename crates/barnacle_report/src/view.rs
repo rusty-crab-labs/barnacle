@@ -34,14 +34,15 @@ pub struct SummaryView {
     pub columns: Columns,
 }
 
-/// The cells of Job, Flag, Tests, Coverage, Duration and Cache that
-/// `columns` shows.
-fn keep<T>(columns: Columns, cells: [T; 6]) -> Vec<T> {
+/// The cells of Job, Flag, Tests, Coverage, Queue, Duration and Cache that
+/// `columns` displays. Queue displays only when a row has a queue time.
+fn keep<T>(columns: Columns, queue: bool, cells: [T; 7]) -> Vec<T> {
     let shown = [
         true,
         true,
         columns.tests,
         columns.coverage,
+        columns.queue && queue,
         columns.duration,
         columns.cache,
     ];
@@ -64,6 +65,8 @@ pub struct JobRow {
     pub flag: String,
     pub tests: String,
     pub coverage: String,
+    /// `None` without a queue time.
+    pub queue: Option<String>,
     pub duration: String,
     pub cache: String,
     /// Link target for the job name: the exact job page when known, else the
@@ -163,6 +166,7 @@ impl SummaryView {
             doc.push(result);
         }
 
+        let queue = self.rows.iter().any(|r| r.queue.is_some());
         let mut table_rows: Vec<Vec<String>> = self
             .rows
             .iter()
@@ -173,11 +177,13 @@ impl SummaryView {
                 };
                 keep(
                     self.columns,
+                    queue,
                     [
                         job_cell,
                         code(&r.flag),
                         r.tests.clone(),
                         r.coverage.clone(),
+                        r.queue.clone().unwrap_or_else(|| "-".to_owned()),
                         r.duration.clone(),
                         r.cache.clone(),
                     ],
@@ -188,6 +194,7 @@ impl SummaryView {
         if let Some(totals) = &self.totals {
             table_rows.push(keep(
                 self.columns,
+                queue,
                 [
                     bold(&format!("Total ({} jobs)", totals.job_count)),
                     "-".to_owned(),
@@ -196,6 +203,8 @@ impl SummaryView {
                         .coverage
                         .as_deref()
                         .map_or_else(|| "-".to_owned(), bold),
+                    // The wall time already counts the first job's wait.
+                    "-".to_owned(),
                     match (&totals.wall, &totals.compute) {
                         (Some(wall), Some(compute)) => {
                             format!("{} wall, {compute} compute", bold(wall))
@@ -211,7 +220,10 @@ impl SummaryView {
         doc.push(Block::Table {
             headers: keep(
                 self.columns,
-                ["Job", "Flag", "Tests", "Coverage", "Duration", "Cache"],
+                queue,
+                [
+                    "Job", "Flag", "Tests", "Coverage", "Queue", "Duration", "Cache",
+                ],
             ),
             rows: table_rows,
         });
@@ -416,6 +428,7 @@ mod tests {
             flag: "rust".into(),
             tests: ":white_check_mark: 1 passed".into(),
             coverage: "-".into(),
+            queue: None,
             duration: "1.0s".into(),
             cache: "-".into(),
             url: None,
@@ -508,6 +521,7 @@ mod tests {
                     flag: "rust".into(),
                     tests: "1 passed".into(),
                     coverage: "80%".into(),
+                    queue: None,
                     duration: "1.0s".into(),
                     cache: "hit".into(),
                     url: None,
@@ -553,12 +567,71 @@ mod tests {
     }
 
     #[test]
+    fn displays_the_queue_column_only_with_a_queue_time() {
+        let row = |queue: Option<&str>| JobRow {
+            job_name: "a".into(),
+            flag: "rust".into(),
+            tests: "1 passed".into(),
+            coverage: "-".into(),
+            queue: queue.map(Into::into),
+            duration: "1.0s".into(),
+            cache: "hit".into(),
+            url: None,
+        };
+        let view = |rows: Vec<JobRow>, columns: Columns| {
+            SummaryView {
+                rows,
+                totals: Some(TotalsRow {
+                    job_count: 2,
+                    tests: None,
+                    coverage: None,
+                    compute: Some("2.0s".into()),
+                    wall: None,
+                }),
+                columns,
+                ..SummaryView::default()
+            }
+            .to_document("m")
+            .render()
+        };
+        let md = view(
+            vec![row(Some("<sub>4.0s</sub>")), row(None)],
+            Columns::default(),
+        );
+        assert!(
+            md.contains(
+                "| Job | Flag | Tests | Coverage | Queue | Duration | Cache |\n\
+                 | --- | --- | --- | --- | --- | --- | --- |\n\
+                 | `a` | `rust` | 1 passed | - | <sub>4.0s</sub> | 1.0s | hit |\n\
+                 | `a` | `rust` | 1 passed | - | - | 1.0s | hit |\n\
+                 | **Total (2 jobs)** | - | - | - | - | **2.0s** compute | - |"
+            ),
+            "{md}"
+        );
+        let md = view(vec![row(None), row(None)], Columns::default());
+        assert!(
+            md.contains("| Job | Flag | Tests | Coverage | Duration | Cache |"),
+            "{md}"
+        );
+        let hidden = Columns {
+            queue: false,
+            ..Columns::default()
+        };
+        let md = view(vec![row(Some("1m 00s"))], hidden);
+        assert!(
+            md.contains("| Job | Flag | Tests | Coverage | Duration | Cache |"),
+            "{md}"
+        );
+    }
+
+    #[test]
     fn result_line_names_the_worst_outcome() {
         let row = || JobRow {
             job_name: "a".into(),
             flag: "rust".into(),
             tests: String::new(),
             coverage: "-".into(),
+            queue: None,
             duration: "-".into(),
             cache: "-".into(),
             url: None,
