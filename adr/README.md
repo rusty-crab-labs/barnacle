@@ -13,3 +13,4 @@ Significant architectural decisions are recorded here using the
 - [0005](./0005-app-owned-pr-comment.md) - The App owns the PR comment
 - [0006](./0006-job-conclusion.md) - Report a failed job from `job.status`
 - [0007](./0007-matrix-job-names.md) - Name matrix legs from the matrix
+- [0008](./0008-group-failures-by-message.md) - Group failures by message
