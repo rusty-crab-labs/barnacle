@@ -1,6 +1,17 @@
 # Changelog
 
 All notable changes to Barnacle are documented in this file.
+## 0.10.0 (2027-01-02)
+
+### Breaking Changes
+
+- add the queue column
+- show queue time
+
+### Features
+
+- show queue time
+
 ## 0.9.0 (2027-01-02)
 
 ### Breaking Changes
