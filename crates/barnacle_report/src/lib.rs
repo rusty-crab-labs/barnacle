@@ -4,6 +4,7 @@
 
 pub mod format;
 pub mod markdown;
+pub mod rules;
 mod summary;
 mod view;
 
