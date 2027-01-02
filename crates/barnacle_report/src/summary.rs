@@ -1,7 +1,7 @@
 //! Builds a [`SummaryView`] from plain job results, so every writer of the
 //! summary computes totals and lists the same way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::format::{self, Cache};
 use crate::markdown::code;
@@ -32,11 +32,17 @@ pub struct JobResult {
 pub struct Baseline {
     /// The branch, such as `main`.
     pub branch: String,
+    /// The pull request's base, when the job compares with `branch` because
+    /// the base had no runs of it.
+    pub fell_back_from: Option<String>,
     /// The days the duration median covers.
     pub window_days: u32,
     /// The median duration, measured the same way as the job's
     /// [`Timing::duration_ms`].
     pub duration_ms: Option<u64>,
+    /// The runs a median needs, when `duration_ms` is unset because `branch`
+    /// had fewer within the window.
+    pub min_runs: Option<u32>,
     pub coverage: Option<LineCoverage>,
 }
 
@@ -149,8 +155,7 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
         _ => false,
     };
 
-    // The first baseline a cell compares with, for the note under the table.
-    let mut compared: Option<&Baseline> = None;
+    let mut compared = Compared::default();
     let mut failures = Vec::new();
     let mut flaky = Vec::new();
     let mut slowest_raw: Vec<(&JobResult, &TestEntry)> = Vec::new();
@@ -179,14 +184,15 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
                 any_cov = true;
                 cov_hit += c.covered;
                 cov_all += c.total;
-                let change = baseline.and_then(|b| b.coverage).and_then(|b| {
-                    format::coverage_change(c.covered, c.total, (b.covered, b.total))
+                let against = baseline.and_then(|b| Some((b, b.coverage?)));
+                let change = against.and_then(|(b, base)| {
+                    let change =
+                        format::coverage_change(c.covered, c.total, (base.covered, base.total));
+                    compared.add(job, b, Value::Coverage, change.is_some());
+                    change
                 });
                 match change {
-                    Some(change) => {
-                        compared = compared.or(baseline);
-                        format::coverage_with_change(c.covered, c.total, &change)
-                    }
+                    Some(change) => format::coverage_with_change(c.covered, c.total, &change),
                     None => format::coverage(c.covered, c.total),
                 }
             }
@@ -204,14 +210,20 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
                         Some((lo.min(start), hi.max(end)))
                     }));
                 }
-                let change = baseline
-                    .and_then(|b| b.duration_ms)
-                    .and_then(|b| format::duration_change(j.duration_ms, b));
-                match change {
-                    Some(change) => {
-                        compared = compared.or(baseline);
-                        format!("{} ({change})", format::duration(j.duration_ms))
+                let change = baseline.and_then(|b| match (b.duration_ms, b.min_runs) {
+                    (Some(median), _) => {
+                        let change = format::duration_change(j.duration_ms, median);
+                        compared.add(job, b, Value::Duration, change.is_some());
+                        change
                     }
+                    (None, Some(_)) => {
+                        compared.add(job, b, Value::TooFewRuns, false);
+                        None
+                    }
+                    (None, None) => None,
+                });
+                match change {
+                    Some(change) => format!("{} ({change})", format::duration(j.duration_ms)),
                     None => format::duration(j.duration_ms),
                 }
             }
@@ -285,20 +297,14 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
     let failures = group_by_test(failures, multi_job, true);
     let flaky = group_by_test(flaky, multi_job, false);
 
-    let baseline_note = compared.map(|b| {
-        format!(
-            "Changes compare with {}: the median duration over {} days and the latest coverage.",
-            code(&b.branch),
-            b.window_days
-        )
-    });
+    let baseline_notes = compared.notes();
 
     SummaryView {
         commit,
         rows,
         totals,
         total_passed: any_tests.then_some(sum_passed),
-        baseline_note,
+        baseline_notes,
         notes: Vec::new(),
         total_failed: sum_failed,
         failed_jobs,
@@ -308,6 +314,158 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
         flaky,
         slowest_tests,
         slowest_steps,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Value {
+    Duration,
+    Coverage,
+    /// No duration median: the branch had too few runs.
+    TooFewRuns,
+}
+
+/// What the cells compare, by branch and the base it stands in for, for the
+/// notes under the table.
+#[derive(Default)]
+struct Compared<'a> {
+    groups: BTreeMap<(bool, &'a str), Group<'a>>,
+    /// Whether any cell shows a change.
+    changed: bool,
+}
+
+struct Group<'a> {
+    fell_back_from: Option<&'a str>,
+    window_days: u32,
+    min_runs: u32,
+    duration: bool,
+    coverage: bool,
+    jobs: BTreeSet<&'a str>,
+    /// Jobs whose duration has no median for lack of runs.
+    too_few_runs: BTreeSet<&'a str>,
+}
+
+impl<'a> Compared<'a> {
+    fn add(&mut self, job: &'a JobResult, baseline: &'a Baseline, value: Value, changed: bool) {
+        let fell_back_from = baseline.fell_back_from.as_deref();
+        let group = self
+            .groups
+            .entry((fell_back_from.is_some(), &baseline.branch))
+            .or_insert_with(|| Group {
+                fell_back_from,
+                window_days: baseline.window_days,
+                min_runs: 0,
+                duration: false,
+                coverage: false,
+                jobs: BTreeSet::new(),
+                too_few_runs: BTreeSet::new(),
+            });
+        match value {
+            Value::Duration => group.duration = true,
+            Value::Coverage => group.coverage = true,
+            Value::TooFewRuns => {
+                group.too_few_runs.insert(&job.job_name);
+                group.min_runs = group.min_runs.max(baseline.min_runs.unwrap_or(0));
+            }
+        }
+        group.jobs.insert(&job.job_name);
+        self.changed |= changed;
+    }
+
+    /// One note per branch the cells compare with, the pull request's base
+    /// first, when a cell shows a change or a duration lacks runs: each says
+    /// what it compares and, for jobs that compare with another branch than
+    /// their base, why.
+    fn notes(&self) -> Vec<String> {
+        let too_few_runs = self.groups.values().any(|g| !g.too_few_runs.is_empty());
+        if !self.changed && !too_few_runs {
+            return Vec::new();
+        }
+        let only_group = self.groups.len() == 1;
+        self.groups
+            .iter()
+            .map(|((_, branch), group)| group.note(branch, only_group))
+            .collect()
+    }
+}
+
+impl Group<'_> {
+    fn note(&self, branch: &str, only_group: bool) -> String {
+        let branch = code(branch);
+        let days = self.window_days;
+        let mut note = match self.fell_back_from {
+            // Another branch's note says what the cells compare.
+            Some(base) if !only_group => {
+                let (names, one) = names(&self.jobs);
+                let (verb, them) = if one {
+                    ("compares", "it")
+                } else {
+                    ("compare", "them")
+                };
+                return format!(
+                    "{names} {verb} with {branch}: {} has no runs of {them} in {days} days.",
+                    code(base)
+                );
+            }
+            Some(base) => format!(
+                "{} has no runs of these jobs in {days} days, so ",
+                code(base)
+            ),
+            None => String::new(),
+        };
+        let compares = match (self.duration, self.coverage) {
+            (true, true) => format!(
+                "duration and coverage compare with {branch}: the median over {days} days and \
+                 the latest."
+            ),
+            (true, false) => {
+                format!("duration compares with the median over {days} days on {branch}.")
+            }
+            (false, true) => format!("coverage compares with the latest on {branch}."),
+            (false, false) => format!("they compare with {branch}."),
+        };
+        let lead = !note.is_empty();
+        if self.duration || self.coverage || lead {
+            note.push_str(&compares);
+        }
+        if !self.too_few_runs.is_empty() {
+            if !note.is_empty() {
+                note.push(' ');
+            }
+            let runs = self.min_runs;
+            // Some durations already compare: name the ones that do not.
+            note.push_str(&if self.duration {
+                let (names, one) = names(&self.too_few_runs);
+                let them = if one { "it" } else { "them" };
+                format!(
+                    "Durations of {names} compare once {branch} has {runs} runs of {them} in \
+                     {days} days."
+                )
+            } else {
+                format!("Durations compare once {branch} has {runs} runs in {days} days.")
+            });
+        }
+        capitalize(&note)
+    }
+}
+
+/// The job names as code, joined as `a`, `a and b` or `a, b and c`, and
+/// whether there is one.
+fn names(jobs: &BTreeSet<&str>) -> (String, bool) {
+    let names: Vec<String> = jobs.iter().map(|name| code(name)).collect();
+    let joined = match names.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    (joined, names.len() == 1)
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -402,7 +560,29 @@ mod tests {
             window_days: 14,
             duration_ms,
             coverage: coverage.map(|(covered, total)| LineCoverage { covered, total }),
+            ..Baseline::default()
         })
+    }
+
+    /// `job` compared with `branch`, standing in for `base` when set.
+    fn on(
+        mut job: JobResult,
+        branch: &str,
+        base: Option<&str>,
+        duration_ms: Option<u64>,
+        coverage: Option<(u64, u64)>,
+    ) -> JobResult {
+        job.baseline = Some(Baseline {
+            branch: branch.to_owned(),
+            fell_back_from: base.map(Into::into),
+            min_runs: duration_ms.is_none().then_some(5),
+            ..baseline(duration_ms, coverage).unwrap()
+        });
+        job
+    }
+
+    fn notes(jobs: &[JobResult]) -> Vec<String> {
+        summary_view(jobs, None).baseline_notes
     }
 
     #[test]
@@ -419,11 +599,8 @@ mod tests {
         assert_eq!(view.rows[1].coverage, "50.0% (50/100)");
         assert_eq!(view.rows[2].duration, "1m 00s");
         assert_eq!(
-            view.baseline_note.as_deref(),
-            Some(
-                "Changes compare with `main`: the median duration over 14 days and the \
-                 latest coverage."
-            )
+            view.baseline_notes,
+            ["Duration and coverage compare with `main`: the median over 14 days and the latest."]
         );
         // The totals compare with nothing.
         let totals = view.totals.unwrap();
@@ -442,7 +619,7 @@ mod tests {
         let view = summary_view(&[same, uncovered], None);
         assert_eq!(view.rows[1].coverage, "-");
         assert_eq!(view.rows[1].duration, "-");
-        assert!(view.baseline_note.is_none());
+        assert!(view.baseline_notes.is_empty());
 
         // A coverage change alone is enough for the note.
         let mut covered = job("a", 1, Some(0));
@@ -450,7 +627,114 @@ mod tests {
         let view = summary_view(&[covered], None);
         assert_eq!(view.rows[0].duration, "1m 00s");
         assert_eq!(view.rows[0].coverage, "50.0% (50/100, +10.0 pts)");
-        assert!(view.baseline_note.is_some());
+        assert_eq!(
+            view.baseline_notes,
+            ["Coverage compares with the latest on `main`."]
+        );
+    }
+
+    #[test]
+    fn the_note_names_only_the_values_rows_compare() {
+        // Coverage equal to the base still compares; the duration change
+        // shows the note.
+        let both = on(
+            job("a", 1, Some(0)),
+            "main",
+            None,
+            Some(50_000),
+            Some((50, 100)),
+        );
+        assert_eq!(
+            notes(&[both]),
+            ["Duration and coverage compare with `main`: the median over 14 days and the latest."]
+        );
+        let mut untimed = on(job("a", 1, Some(0)), "main", None, Some(50_000), None);
+        untimed.coverage = None;
+        assert_eq!(
+            notes(&[untimed]),
+            ["Duration compares with the median over 14 days on `main`."]
+        );
+    }
+
+    #[test]
+    fn the_note_says_when_durations_lack_runs() {
+        let few = on(job("a", 1, Some(0)), "release", None, None, Some((40, 100)));
+        assert_eq!(
+            notes(std::slice::from_ref(&few)),
+            [
+                "Coverage compares with the latest on `release`. Durations compare once \
+                 `release` has 5 runs in 14 days."
+            ]
+        );
+        // Without any change, the missing runs still get the note.
+        let mut same = few.clone();
+        same.baseline.as_mut().unwrap().coverage = None;
+        assert_eq!(
+            notes(&[same]),
+            ["Durations compare once `release` has 5 runs in 14 days."]
+        );
+        // Some durations compare: the others are named.
+        let timed = on(job("b", 1, Some(0)), "release", None, Some(50_000), None);
+        assert_eq!(
+            notes(&[few, timed]),
+            [
+                "Duration and coverage compare with `release`: the median over 14 days and the \
+                 latest. Durations of `a` compare once `release` has 5 runs of it in 14 days."
+            ]
+        );
+    }
+
+    #[test]
+    fn the_note_says_why_jobs_compare_with_another_branch() {
+        let fell_back = |name| {
+            on(
+                job(name, 1, Some(0)),
+                "main",
+                Some("hotfix"),
+                Some(50_000),
+                Some((40, 100)),
+            )
+        };
+        // Every job fell back.
+        assert_eq!(
+            notes(&[fell_back("a"), fell_back("b")]),
+            [
+                "`hotfix` has no runs of these jobs in 14 days, so duration and coverage \
+                 compare with `main`: the median over 14 days and the latest."
+            ]
+        );
+        let mut no_runs = on(job("a", 1, Some(0)), "main", Some("hotfix"), None, None);
+        no_runs.baseline.as_mut().unwrap().coverage = None;
+        assert_eq!(
+            notes(&[no_runs]),
+            [
+                "`hotfix` has no runs of these jobs in 14 days, so they compare with `main`. \
+                 Durations compare once `main` has 5 runs in 14 days."
+            ]
+        );
+        // Some fell back: the base's note first, then the jobs that did.
+        let base = on(job("c", 1, Some(0)), "hotfix", None, Some(50_000), None);
+        assert_eq!(
+            notes(&[fell_back("b"), base.clone(), fell_back("a")]),
+            [
+                "Duration compares with the median over 14 days on `hotfix`.",
+                "`a` and `b` compare with `main`: `hotfix` has no runs of them in 14 days."
+            ]
+        );
+        let jobs = [fell_back("a"), fell_back("b"), fell_back("d"), base];
+        assert_eq!(
+            notes(&jobs)[1],
+            "`a`, `b` and `d` compare with `main`: `hotfix` has no runs of them in 14 days."
+        );
+        let one = [
+            fell_back("a"),
+            on(job("c", 1, Some(0)), "hotfix", None, Some(1), None),
+        ];
+        assert_eq!(
+            notes(&one)[1],
+            "`a` compares with `main`: `hotfix` has no runs of it in 14 days."
+        );
+        assert_eq!(super::names(&BTreeSet::new()), (String::new(), false));
     }
 
     #[test]
