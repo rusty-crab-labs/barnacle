@@ -38,7 +38,7 @@ is installed: the overall result first, as an alert when tests failed or were
 flaky, then one row per job, the failed and flaky tests, and the slowest tests
 and job steps:
 
-![The sticky PR comment with the overall result and tests, coverage, duration, and cache columns](https://raw.githubusercontent.com/rusty-crab-labs/barnacle/main/assets/barnacle-comment.png)
+![The sticky PR comment with the overall result, the tests, coverage, queue, duration, and cache columns, and the branch it compares with](https://raw.githubusercontent.com/rusty-crab-labs/barnacle/main/assets/barnacle-comment.png)
 
 The same summary on the workflow run page when `step-summary` is on:
 
