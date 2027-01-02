@@ -197,6 +197,14 @@ pub fn bold(text: &str) -> String {
     format!("**{}**", sanitize_single_line(text))
 }
 
+/// Smaller text, for a value that needs no attention.
+pub fn small(text: &str) -> String {
+    format!(
+        "<sub>{}</sub>",
+        escape_html_inline(&sanitize_single_line(text))
+    )
+}
+
 pub fn italic(text: &str) -> String {
     format!("_{}_", sanitize_single_line(text))
 }
@@ -232,6 +240,12 @@ mod tests {
         );
         assert_eq!(code("`edge`"), "`` `edge` ``");
         assert_eq!(code(""), "` `");
+    }
+
+    #[test]
+    fn small_text_escapes_html() {
+        assert_eq!(small("4.0s"), "<sub>4.0s</sub>");
+        assert_eq!(small("<b>\n"), "<sub>&lt;b&gt;</sub>");
     }
 
     #[test]

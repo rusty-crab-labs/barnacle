@@ -2,6 +2,7 @@
 //! summary computes totals and lists the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use barnacle_core::config::Columns;
 
@@ -49,6 +50,8 @@ pub struct Baseline {
     /// The median duration, measured the same way as the job's
     /// [`Timing::duration_ms`].
     pub duration_ms: Option<u64>,
+    /// The median of [`Timing::queue_ms`].
+    pub queue_ms: Option<u64>,
     /// The runs a median needs, when `duration_ms` is unset because `branch`
     /// had fewer within the window.
     pub min_runs: Option<u32>,
@@ -122,6 +125,8 @@ pub struct LineCoverage {
 pub struct Timing {
     pub duration_ms: u64,
     pub started_at_ms: Option<u64>,
+    /// The time the job waited for a runner, when known.
+    pub queue_ms: Option<u64>,
     pub cache: Cache,
     pub cache_restore_ms: u64,
     pub cache_save_ms: u64,
@@ -283,6 +288,25 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>, columns: Columns
             },
         };
 
+        let queue = job.timing.as_ref().and_then(|j| j.queue_ms).map(|ms| {
+            if Duration::from_millis(ms) < format::SHORT_QUEUE {
+                return format::short_queue(ms);
+            }
+            let change = baseline
+                .and_then(|b| Some((b, b.queue_ms?)))
+                .and_then(|(b, median)| {
+                    let change = format::duration_change(ms, median);
+                    if columns.queue {
+                        compared.add(job, b, Value::Queue, change.is_some());
+                    }
+                    change
+                });
+            match change {
+                Some(change) => format!("{} ({change})", format::duration(ms)),
+                None => format::duration(ms),
+            }
+        });
+
         let cache = match &job.timing {
             Some(j) => format::cache(j.cache, j.cache_restore_ms, j.cache_save_ms),
             None => "-".to_owned(),
@@ -317,6 +341,7 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>, columns: Columns
             flag: job.flag.clone(),
             tests,
             coverage,
+            queue,
             duration,
             cache,
             url,
@@ -374,6 +399,7 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>, columns: Columns
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Value {
     Duration,
+    Queue,
     Coverage,
     /// No duration median: the branch had too few runs.
     TooFewRuns,
@@ -393,6 +419,7 @@ struct Group<'a> {
     window_days: u32,
     min_runs: u32,
     duration: bool,
+    queue: bool,
     coverage: bool,
     jobs: BTreeSet<&'a str>,
     /// Jobs whose duration has no median for lack of runs.
@@ -410,12 +437,14 @@ impl<'a> Compared<'a> {
                 window_days: baseline.window_days,
                 min_runs: 0,
                 duration: false,
+                queue: false,
                 coverage: false,
                 jobs: BTreeSet::new(),
                 too_few_runs: BTreeSet::new(),
             });
         match value {
             Value::Duration => group.duration = true,
+            Value::Queue => group.queue = true,
             Value::Coverage => group.coverage = true,
             Value::TooFewRuns => {
                 group.too_few_runs.insert(&job.job_name);
@@ -467,19 +496,28 @@ impl Group<'_> {
             ),
             None => String::new(),
         };
-        let compares = match (self.duration, self.coverage) {
-            (true, true) => format!(
-                "duration and coverage compare with {branch}: the median over {days} days and \
-                 the latest."
+        let medians: Vec<&str> = [(self.duration, "duration"), (self.queue, "queue time")]
+            .into_iter()
+            .filter_map(|(compared, value)| compared.then_some(value))
+            .collect();
+        let compares = match (medians.as_slice(), self.coverage) {
+            ([], false) => format!("they compare with {branch}."),
+            ([], true) => format!("coverage compares with the latest on {branch}."),
+            (medians, true) => format!(
+                "{} and coverage compare with {branch}: the median over {days} days and the \
+                 latest.",
+                medians.join(", ")
             ),
-            (true, false) => {
-                format!("duration compares with the median over {days} days on {branch}.")
+            ([one], false) => {
+                format!("{one} compares with the median over {days} days on {branch}.")
             }
-            (false, true) => format!("coverage compares with the latest on {branch}."),
-            (false, false) => format!("they compare with {branch}."),
+            (medians, false) => format!(
+                "{} compare with the median over {days} days on {branch}.",
+                medians.join(" and ")
+            ),
         };
         let lead = !note.is_empty();
-        if self.duration || self.coverage || lead {
+        if !medians.is_empty() || self.coverage || lead {
             note.push_str(&compares);
         }
         if !self.too_few_runs.is_empty() {
@@ -670,6 +708,7 @@ mod tests {
             timing: Some(Timing {
                 duration_ms: 60_000,
                 started_at_ms,
+                queue_ms: None,
                 cache: Cache::Hit,
                 cache_restore_ms: 1_000,
                 cache_save_ms: 0,
@@ -825,6 +864,74 @@ mod tests {
         assert_eq!(
             notes(&[untimed]),
             ["Duration compares with the median over 14 days on `main`."]
+        );
+    }
+
+    #[test]
+    fn queue_times_are_muted_when_short_and_compare_when_long() {
+        let queued = |name, queue_ms: Option<u64>, median: Option<u64>| {
+            let mut job = job(name, 1, Some(0));
+            job.timing.as_mut().unwrap().queue_ms = queue_ms;
+            job.baseline = Some(Baseline {
+                queue_ms: median,
+                ..baseline(None, None).unwrap()
+            });
+            job
+        };
+        let jobs = [
+            queued("a", Some(95_000), Some(60_000)),
+            queued("b", Some(19_999), Some(60_000)),
+            queued("c", Some(20_000), None),
+            queued("d", None, Some(60_000)),
+        ];
+        let view = summary_view(&jobs, None, Columns::default());
+        let cells: Vec<Option<&str>> = view.rows.iter().map(|r| r.queue.as_deref()).collect();
+        assert_eq!(
+            cells,
+            [
+                Some("1m 35s (+35.0s)"),
+                Some("<sub>20.0s</sub>"),
+                Some("20.0s"),
+                None
+            ]
+        );
+        assert_eq!(
+            view.baseline_notes,
+            ["Queue time compares with the median over 14 days on `main`."]
+        );
+        // A short wait compares with nothing, so it needs no note.
+        let view = summary_view(&jobs[1..], None, Columns::default());
+        assert!(view.baseline_notes.is_empty(), "{:?}", view.baseline_notes);
+        let hidden = Columns {
+            queue: false,
+            ..Columns::default()
+        };
+        let view = summary_view(&jobs, None, hidden);
+        assert!(view.baseline_notes.is_empty(), "{:?}", view.baseline_notes);
+    }
+
+    #[test]
+    fn the_note_lists_every_value_compared() {
+        let mut job = on(
+            job("a", 1, Some(0)),
+            "main",
+            None,
+            Some(50_000),
+            Some((40, 100)),
+        );
+        job.timing.as_mut().unwrap().queue_ms = Some(90_000);
+        job.baseline.as_mut().unwrap().queue_ms = Some(30_000);
+        assert_eq!(
+            notes(std::slice::from_ref(&job)),
+            [
+                "Duration, queue time and coverage compare with `main`: the median over 14 \
+                 days and the latest."
+            ]
+        );
+        job.coverage = None;
+        assert_eq!(
+            notes(&[job]),
+            ["Duration and queue time compare with the median over 14 days on `main`."]
         );
     }
 
