@@ -1777,11 +1777,11 @@ fn run_reports_config_problems_in_the_step_summary() {
     assert!(!stderr.contains("yml"), "{stderr}");
 
     let newer = dir.join("newer.yml");
-    fs::write(&newer, "check:\n  tests: fail\ncomment:\n  when: off\n").unwrap();
+    fs::write(&newer, "check:\n  tests: fail\nnotify:\n  when: off\n").unwrap();
     let (step, stderr) = run(&newer);
     assert!(!step.contains("[!WARNING]"), "{step}");
     assert!(
-        stderr.contains("sections this release does not read: comment"),
+        stderr.contains("sections this release does not read: notify"),
         "{stderr}"
     );
 
