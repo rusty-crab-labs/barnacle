@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use barnacle_core::config::Columns;
+
 use crate::format::{self, Cache};
 use crate::markdown::code;
 use crate::view::{CommitMeta, FailureGroup, JobRow, JobSteps, ListedTest, SummaryView, TotalsRow};
@@ -147,9 +149,10 @@ fn is_repo_link(url: &str, base_url: Option<&str>) -> bool {
             .all(|b| b.is_ascii_graphic() && !b"()[]<>\"'`\\".contains(&b))
 }
 
-/// The view of `jobs`. `repo_url` is the repository's web URL, for commit
-/// and run links.
-pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
+/// The view of `jobs`, laid out in `columns`. `repo_url` is the
+/// repository's web URL, for commit and run links. The notes under the table
+/// name only the values of the columns it shows.
+pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>, columns: Columns) -> SummaryView {
     let base_url = repo_url
         .map(|u| u.trim().trim_end_matches('/'))
         .filter(|u| !u.is_empty());
@@ -227,7 +230,9 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
                 let change = against.and_then(|(b, base)| {
                     let change =
                         format::coverage_change(c.covered, c.total, (base.covered, base.total));
-                    compared.add(job, b, Value::Coverage, change.is_some());
+                    if columns.coverage {
+                        compared.add(job, b, Value::Coverage, change.is_some());
+                    }
                     change
                 });
                 match change {
@@ -252,11 +257,15 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
                 let change = baseline.and_then(|b| match (b.duration_ms, b.min_runs) {
                     (Some(median), _) => {
                         let change = format::duration_change(j.duration_ms, median);
-                        compared.add(job, b, Value::Duration, change.is_some());
+                        if columns.duration {
+                            compared.add(job, b, Value::Duration, change.is_some());
+                        }
                         change
                     }
                     (None, Some(_)) => {
-                        compared.add(job, b, Value::TooFewRuns, false);
+                        if columns.duration {
+                            compared.add(job, b, Value::TooFewRuns, false);
+                        }
                         None
                     }
                     (None, None) => None,
@@ -358,7 +367,7 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
         flaky,
         slowest_tests,
         slowest_steps,
-        columns: barnacle_core::config::Columns::default(),
+        columns,
     }
 }
 
@@ -699,7 +708,53 @@ mod tests {
     }
 
     fn notes(jobs: &[JobResult]) -> Vec<String> {
-        summary_view(jobs, None).baseline_notes
+        summary_view(jobs, None, Columns::default()).baseline_notes
+    }
+
+    #[test]
+    fn notes_name_only_the_values_the_table_shows() {
+        let mut slower = job("a", 1, Some(0));
+        slower.baseline = baseline(Some(56_500), Some((52, 100)));
+        let shown = |coverage, duration| {
+            let columns = Columns {
+                coverage,
+                duration,
+                ..Columns::default()
+            };
+            summary_view(std::slice::from_ref(&slower), None, columns).baseline_notes
+        };
+        assert_eq!(
+            shown(false, true),
+            ["Duration compares with the median over 14 days on `main`."]
+        );
+        assert_eq!(
+            shown(true, false),
+            ["Coverage compares with the latest on `main`."]
+        );
+        assert!(shown(false, false).is_empty());
+
+        // Too few runs for a median: a duration note only.
+        let mut new_job = job("b", 1, Some(0));
+        new_job.baseline = Some(Baseline {
+            duration_ms: None,
+            min_runs: Some(5),
+            coverage: None,
+            ..baseline(None, None).unwrap()
+        });
+        let hidden = Columns {
+            duration: false,
+            ..Columns::default()
+        };
+        assert!(
+            summary_view(std::slice::from_ref(&new_job), None, hidden)
+                .baseline_notes
+                .is_empty()
+        );
+        assert!(
+            !summary_view(&[new_job], None, Columns::default())
+                .baseline_notes
+                .is_empty()
+        );
     }
 
     #[test]
@@ -709,7 +764,7 @@ mod tests {
         let mut same = job("b", 1, Some(0));
         same.baseline = baseline(Some(60_000), Some((50, 100)));
         let none = job("c", 1, Some(0));
-        let view = summary_view(&[slower, same, none], None);
+        let view = summary_view(&[slower, same, none], None, Columns::default());
         assert_eq!(view.rows[0].duration, "1m 00s (+3.5s)");
         assert_eq!(view.rows[0].coverage, "50.0% (50/100, -2.0 pts)");
         assert_eq!(view.rows[1].duration, "1m 00s");
@@ -733,7 +788,7 @@ mod tests {
         uncovered.coverage = None;
         uncovered.timing = None;
         uncovered.baseline = baseline(Some(1_000), Some((90, 100)));
-        let view = summary_view(&[same, uncovered], None);
+        let view = summary_view(&[same, uncovered], None, Columns::default());
         assert_eq!(view.rows[1].coverage, "-");
         assert_eq!(view.rows[1].duration, "-");
         assert!(view.baseline_notes.is_empty());
@@ -741,7 +796,7 @@ mod tests {
         // A coverage change alone is enough for the note.
         let mut covered = job("a", 1, Some(0));
         covered.baseline = baseline(None, Some((40, 100)));
-        let view = summary_view(&[covered], None);
+        let view = summary_view(&[covered], None, Columns::default());
         assert_eq!(view.rows[0].duration, "1m 00s");
         assert_eq!(view.rows[0].coverage, "50.0% (50/100, +10.0 pts)");
         assert_eq!(
@@ -862,7 +917,7 @@ mod tests {
             // An older attempt would stretch the wall time to 1h.
             job("c", 1, Some(3_540_000)),
         ];
-        let view = summary_view(&jobs, Some("https://github.com/o/r/"));
+        let view = summary_view(&jobs, Some("https://github.com/o/r/"), Columns::default());
         let totals = view.totals.unwrap();
         assert_eq!(totals.job_count, 3);
         assert_eq!(totals.wall.as_deref(), Some("1m 30s"));
@@ -915,13 +970,13 @@ mod tests {
 
         let mut forged = job("a", 1, Some(1_000));
         forged.timing.as_mut().unwrap().url = Some("https://evil.test/x".to_owned());
-        let view = summary_view(std::slice::from_ref(&forged), base);
+        let view = summary_view(std::slice::from_ref(&forged), base, Columns::default());
         assert_eq!(
             view.rows[0].url.as_deref(),
             Some("https://github.com/o/r/actions/runs/9")
         );
         forged.timing.as_mut().unwrap().url = Some("http://evil.test/x".to_owned());
-        let view = summary_view(&[forged], None);
+        let view = summary_view(&[forged], None, Columns::default());
         assert_eq!(view.rows[0].url, None);
     }
 
@@ -931,7 +986,7 @@ mod tests {
         only.timing = None;
         only.coverage = None;
         only.tests.as_mut().unwrap().duration_ms = 1_500;
-        let view = summary_view(&[only], None);
+        let view = summary_view(&[only], None, Columns::default());
         assert!(view.totals.is_none());
         assert_eq!(view.failed_jobs, 1);
         assert_eq!(view.rows[0].duration, "1.5s (tests)");
@@ -969,7 +1024,7 @@ mod tests {
             failing("linux", &listed, 31, shared()),
             failing("macos", &listed, 31, shared()),
         ];
-        let view = summary_view(&jobs, None);
+        let view = summary_view(&jobs, None, Columns::default());
         assert_eq!(view.failure_groups.len(), 1);
         let group = &view.failure_groups[0];
         assert_eq!((group.message.as_str(), group.count), (download, 60));
@@ -997,12 +1052,16 @@ mod tests {
         let jobs: Vec<JobResult> = (0..6)
             .map(|i| failing(&format!("j{i}"), &one, 1, Vec::new()))
             .collect();
-        let view = summary_view(&jobs, None);
+        let view = summary_view(&jobs, None, Columns::default());
         assert!(view.failure_groups.is_empty());
         assert_eq!(view.failures[0].jobs.len(), 6);
 
         let four: Vec<(String, &str)> = (0..4).map(|i| (format!("t{i}"), "boom")).collect();
-        let view = summary_view(&[failing("a", &four, 4, Vec::new())], None);
+        let view = summary_view(
+            &[failing("a", &four, 4, Vec::new())],
+            None,
+            Columns::default(),
+        );
         assert!(view.failure_groups.is_empty());
         assert_eq!(view.failures.len(), 4);
     }
@@ -1012,7 +1071,11 @@ mod tests {
         // An older writer reports no counts; the listed failures still group
         // and the rest stay omitted.
         let five: Vec<(String, &str)> = (0..5).map(|i| (format!("t{i}"), "boom")).collect();
-        let view = summary_view(&[failing("a", &five, 9, Vec::new())], None);
+        let view = summary_view(
+            &[failing("a", &five, 9, Vec::new())],
+            None,
+            Columns::default(),
+        );
         assert_eq!(view.failure_groups.len(), 1);
         let group = &view.failure_groups[0];
         assert_eq!((group.count, group.more), (5, 2));
@@ -1025,7 +1088,7 @@ mod tests {
             message: "late".to_owned(),
             count: 6,
         }];
-        let view = summary_view(&[failing("a", &five, 20, shared)], None);
+        let view = summary_view(&[failing("a", &five, 20, shared)], None, Columns::default());
         let shown: Vec<usize> = view.failure_groups.iter().map(|g| g.tests.len()).collect();
         assert_eq!(shown, [0, 3]);
         let md = view.to_document("m").render();
@@ -1041,7 +1104,11 @@ mod tests {
         let five: Vec<(String, &str)> = (0..5).map(|i| (format!("t{i}"), "boom")).collect();
         let mut ui = failing("a", &five, 5, Vec::new());
         ui.flag = "ui".to_owned();
-        let view = summary_view(&[failing("a", &five, 5, Vec::new()), ui], None);
+        let view = summary_view(
+            &[failing("a", &five, 5, Vec::new()), ui],
+            None,
+            Columns::default(),
+        );
         assert_eq!(view.failure_groups.len(), 1);
         let group = &view.failure_groups[0];
         assert_eq!((group.count, group.more), (10, 7));
