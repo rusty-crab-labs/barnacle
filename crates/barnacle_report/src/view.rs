@@ -1,5 +1,7 @@
 //! The summary view model and its Markdown layout.
 
+use barnacle_core::config::Columns;
+
 use crate::markdown::{AlertKind, Block, Document, bold, code, italic, link};
 
 /// Formatted rows and lists of one summary, before any Markdown.
@@ -28,6 +30,26 @@ pub struct SummaryView {
     pub flaky: Vec<ListedTest>,
     pub slowest_tests: Vec<ListedTest>,
     pub slowest_steps: Vec<JobSteps>,
+    /// The job table's columns; all by default.
+    pub columns: Columns,
+}
+
+/// The cells of Job, Flag, Tests, Coverage, Duration and Cache that
+/// `columns` shows.
+fn keep<T>(columns: Columns, cells: [T; 6]) -> Vec<T> {
+    let shown = [
+        true,
+        true,
+        columns.tests,
+        columns.coverage,
+        columns.duration,
+        columns.cache,
+    ];
+    cells
+        .into_iter()
+        .zip(shown)
+        .filter_map(|(cell, shown)| shown.then_some(cell))
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,43 +171,55 @@ impl SummaryView {
                     Some(url) => link(&code(&r.job_name), url),
                     None => code(&r.job_name),
                 };
-                vec![
-                    job_cell,
-                    code(&r.flag),
-                    r.tests.clone(),
-                    r.coverage.clone(),
-                    r.duration.clone(),
-                    r.cache.clone(),
-                ]
+                keep(
+                    self.columns,
+                    [
+                        job_cell,
+                        code(&r.flag),
+                        r.tests.clone(),
+                        r.coverage.clone(),
+                        r.duration.clone(),
+                        r.cache.clone(),
+                    ],
+                )
             })
             .collect();
 
         if let Some(totals) = &self.totals {
-            table_rows.push(vec![
-                bold(&format!("Total ({} jobs)", totals.job_count)),
-                "-".to_owned(),
-                totals.tests.as_deref().map_or_else(|| "-".to_owned(), bold),
-                totals
-                    .coverage
-                    .as_deref()
-                    .map_or_else(|| "-".to_owned(), bold),
-                match (&totals.wall, &totals.compute) {
-                    (Some(wall), Some(compute)) => {
-                        format!("{} wall, {compute} compute", bold(wall))
-                    }
-                    (None, Some(compute)) => format!("{} compute", bold(compute)),
-                    _ => "-".to_owned(),
-                },
-                "-".to_owned(),
-            ]);
+            table_rows.push(keep(
+                self.columns,
+                [
+                    bold(&format!("Total ({} jobs)", totals.job_count)),
+                    "-".to_owned(),
+                    totals.tests.as_deref().map_or_else(|| "-".to_owned(), bold),
+                    totals
+                        .coverage
+                        .as_deref()
+                        .map_or_else(|| "-".to_owned(), bold),
+                    match (&totals.wall, &totals.compute) {
+                        (Some(wall), Some(compute)) => {
+                            format!("{} wall, {compute} compute", bold(wall))
+                        }
+                        (None, Some(compute)) => format!("{} compute", bold(compute)),
+                        _ => "-".to_owned(),
+                    },
+                    "-".to_owned(),
+                ],
+            ));
         }
 
         doc.push(Block::Table {
-            headers: vec!["Job", "Flag", "Tests", "Coverage", "Duration", "Cache"],
+            headers: keep(
+                self.columns,
+                ["Job", "Flag", "Tests", "Coverage", "Duration", "Cache"],
+            ),
             rows: table_rows,
         });
-        for note in &self.baseline_notes {
-            doc.push(Block::Paragraph(note.clone()));
+        // They explain the changes in the coverage and duration cells.
+        if self.columns.coverage || self.columns.duration {
+            for note in &self.baseline_notes {
+                doc.push(Block::Paragraph(note.clone()));
+            }
         }
         for note in &self.notes {
             doc.push(note.clone());
@@ -446,6 +480,7 @@ mod tests {
                 job_name: "a".into(),
                 steps: vec![("Run tests".into(), "40.0s".into())],
             }],
+            columns: Columns::default(),
         };
         let md = view.to_document("m").render();
         for part in [
@@ -465,6 +500,59 @@ mod tests {
         ] {
             assert!(md.contains(part), "{part}\n{md}");
         }
+    }
+
+    #[test]
+    fn shows_only_the_chosen_columns() {
+        let view = |columns: Columns| {
+            SummaryView {
+                rows: vec![JobRow {
+                    job_name: "a".into(),
+                    flag: "rust".into(),
+                    tests: "1 passed".into(),
+                    coverage: "80%".into(),
+                    duration: "1.0s".into(),
+                    cache: "hit".into(),
+                    url: None,
+                }],
+                totals: Some(TotalsRow {
+                    job_count: 1,
+                    tests: Some("1 passed".into()),
+                    coverage: Some("80%".into()),
+                    compute: Some("1.0s".into()),
+                    wall: None,
+                }),
+                baseline_notes: vec!["Duration compares with `main`.".into()],
+                columns,
+                ..SummaryView::default()
+            }
+            .to_document("m")
+            .render()
+        };
+        let md = view(Columns {
+            tests: true,
+            coverage: false,
+            duration: true,
+            cache: false,
+        });
+        assert!(
+            md.contains(
+                "| Job | Flag | Tests | Duration |\n| --- | --- | --- | --- |\n\
+                 | `a` | `rust` | 1 passed | 1.0s |\n\
+                 | **Total (1 jobs)** | - | **1 passed** | **1.0s** compute |"
+            ),
+            "{md}"
+        );
+        assert!(md.contains("Duration compares with `main`."), "{md}");
+        // Without coverage and duration cells, nothing to explain.
+        let md = view(Columns {
+            tests: true,
+            coverage: false,
+            duration: false,
+            cache: true,
+        });
+        assert!(md.contains("| Job | Flag | Tests | Cache |"), "{md}");
+        assert!(!md.contains("compares with"), "{md}");
     }
 
     #[test]

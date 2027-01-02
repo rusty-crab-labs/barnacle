@@ -10,5 +10,8 @@ repository.workspace = true
 rust-version.workspace = true
 description = "Markdown layout of Barnacle CI summaries and pull request comments"
 
+[dependencies]
+barnacle_core.workspace = true
+
 [lints]
 workspace = true

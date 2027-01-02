@@ -358,6 +358,7 @@ pub fn summary_view(jobs: &[JobResult], repo_url: Option<&str>) -> SummaryView {
         flaky,
         slowest_tests,
         slowest_steps,
+        columns: barnacle_core::config::Columns::default(),
     }
 }
 
