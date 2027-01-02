@@ -1,6 +1,18 @@
 # Changelog
 
 All notable changes to Barnacle are documented in this file.
+## 0.8.0 (2027-01-02)
+
+### Breaking Changes
+
+- add comment settings
+- pick table columns
+- apply comment settings
+
+### Features
+
+- evaluate check rules
+
 ## 0.7.0 (2027-01-02)
 
 ### Breaking Changes
