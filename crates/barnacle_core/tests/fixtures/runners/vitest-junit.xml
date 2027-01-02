@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="3" failures="1" errors="0" time="0.009652005">
+    <testsuite name="retry.test.js" timestamp="2027-01-02T13:28:05.838Z" hostname="runnervmtxfie" tests="3" failures="1" errors="0" skipped="0" time="0.009652005">
+        <testcase classname="retry.test.js" name="passes" time="0.001546794">
+        </testcase>
+        <testcase classname="retry.test.js" name="fails once, then passes" time="0.005621303">
+        </testcase>
+        <testcase classname="retry.test.js" name="always fails" time="0.001186713">
+            <failure message="expected 1 to be 2 // Object.is equality" type="AssertionError">
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ retry.test.js:15:13
+            </failure>
+            <failure message="expected 1 to be 2 // Object.is equality" type="AssertionError">
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ retry.test.js:15:13
+            </failure>
+        </testcase>
+    </testsuite>
+</testsuites>

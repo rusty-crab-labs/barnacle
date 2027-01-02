@@ -1,0 +1,9 @@
+# Build output of the test runner projects.
+node_modules/
+.venv/
+__pycache__/
+target/
+build/
+.gradle/
+Cargo.lock
+reports/

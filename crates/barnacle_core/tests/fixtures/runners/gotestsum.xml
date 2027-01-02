@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="5" failures="3" errors="0" time="0.335805">
+	<testsuite tests="5" failures="3" time="0.003000" name="retry" timestamp="2027-01-02T13:28:19Z">
+		<properties>
+			<property name="go.version" value="go1.27.5 linux/amd64"></property>
+		</properties>
+		<testcase classname="retry" name="TestFailsOnceThenPasses" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestFailsOnceThenPasses&#xA;    retry_test.go:18: first attempt fails&#xA;--- FAIL: TestFailsOnceThenPasses (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="retry" name="TestAlwaysFails" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestAlwaysFails&#xA;    retry_test.go:22: always fails&#xA;--- FAIL: TestAlwaysFails (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="retry" name="TestAlwaysFails" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestAlwaysFails&#xA;    retry_test.go:22: always fails&#xA;--- FAIL: TestAlwaysFails (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="retry" name="TestPasses" time="0.000000"></testcase>
+		<testcase classname="retry" name="TestFailsOnceThenPasses" time="0.000000"></testcase>
+	</testsuite>
+</testsuites>
