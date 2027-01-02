@@ -406,7 +406,7 @@ impl JobSummary {
 }
 
 /// The failed tests to list: the first [`GROUPED_TESTS_LISTED`] of each
-/// message the report groups, the names its group shows, then other
+/// message the report groups, the tests its group displays, then other
 /// failures in order up to [`MAX_LISTED_TESTS`].
 fn listed_failures(cases: &[TestCase], shared: &[MessageCount]) -> Vec<TestRef> {
     let mut left: BTreeMap<&str, usize> = shared

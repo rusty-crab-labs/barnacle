@@ -13,7 +13,7 @@ pub const SLOWEST_TESTS: usize = 5;
 pub const MAX_FAILURE_MESSAGES: usize = 5;
 /// Failed tests of one job that must share a message for it to be grouped.
 pub const MIN_GROUPED_FAILURES: u64 = 5;
-/// Tests named in a group's bullet. A writer lists no more failures of a
+/// Tests a group's bullet displays. A writer lists no more failures of a
 /// grouped message, so the rest of its list goes to other failures.
 pub const GROUPED_TESTS_LISTED: usize = 3;
 
@@ -1019,7 +1019,7 @@ mod tests {
         assert!(view.failures.is_empty());
         assert_eq!(view.omitted_failures, 4);
 
-        // A group with none of its tests listed shows only the count.
+        // A group with none of its tests listed displays only the count.
         let shared = vec![MessageCount {
             message: "late".to_owned(),
             count: 6,

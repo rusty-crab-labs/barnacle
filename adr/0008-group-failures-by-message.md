@@ -7,7 +7,7 @@
 
 When many tests fail for one reason, the report lists each failure
 separately. A user had 70 of 70 tests fail because one download was broken;
-one line saying that 70 tests failed with the same message would have shown
+one line saying that 70 tests failed with the same message would have displayed
 the cause at once (#85).
 
 Each job lists at most `MAX_LISTED_TESTS` (20) failures with their first
@@ -30,7 +30,7 @@ versions still loads. The hosted service fills it from the results it received.
 
 A message that at least five failed tests of one job share becomes one bullet
 ahead of the others. Its count adds up the run's jobs, as the failed total
-does, and it names the jobs, the message, and the first three listed tests
+does, and it displays the jobs, the message, and the first three listed tests
 with it:
 
 ```markdown
@@ -42,11 +42,12 @@ with it:
 Listed failures with a grouped message get no bullet of their own, and the
 omitted count excludes the grouped failures. A writer lists three failures
 of each message that five or more of the job's failures share, the three
-its group names, and fills the rest of the 20 with other failures in order. The PR comment and the step
-summary both show the groups, since both render the same view.
+its group displays, and fills the rest of the 20 with other failures in order.
+The PR comment and the step summary both display the groups, since both render
+the same view.
 
 The threshold applies within one job so that one test failing in five matrix
-jobs keeps its bullet naming those jobs. A job's count of a message is the
+jobs keeps its bullet listing those jobs. A job's count of a message is the
 larger of its reported count and its listed failures with it, so state from
 older versions still groups its listed failures.
 
@@ -55,19 +56,18 @@ numbers, IDs and paths before comparing: it would merge `expected 3, got 4`
 with `expected 5, got 6`, which usually have different causes. We also
 considered and rejected a list of generic messages never grouped, such as
 `assertion failed`: the bullet says "the same message", which stays true for
-a generic one, and it still names the tests.
+a generic one, and it still lists the tests.
 
 ## Consequences
 
-- A run where most tests fail for one reason shows the reason in one line.
+- A run where most tests fail for one reason displays the reason in one line.
 - Failures whose messages differ only by a value, path or port are not
   grouped.
 - The state holds up to five more entries per job; test names are not
   repeated in it.
-- Only the first three test names of a group show; the rest are counted, not
-  named.
+- A group displays its first three test names; the rest are only counted.
 - Finding a shared cause behind different messages needs analysis of the
   code, tests and logs, for example by a language model. That is a separate
   feature and would change what the service reads.
-- The App's comment shows groups once the hosted service moves to the new
+- The App's comment displays groups once the hosted service moves to the new
   `barnacle_report`.
