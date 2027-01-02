@@ -1,0 +1,117 @@
+name: Check test runner reports
+
+# Runs the projects in tests/runners with each tool's latest release and
+# checks that Barnacle still reads their retries as the docs say. Weekly, not
+# on every pull request: a new release of a tool must not block unrelated
+# changes.
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tests/runners/**"
+      - "crates/barnacle_core/tests/runners.rs"
+      - ".github/workflows/runner-reports.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: Run ${{ matrix.tool }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [nextest, maven, gradle, gotestsum, pytest, vitest, jest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        if: matrix.tool == 'nextest'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-nextest
+        if: matrix.tool == 'nextest'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
+      - name: Set up Java
+        if: matrix.tool == 'maven' || matrix.tool == 'gradle'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        if: matrix.tool == 'gradle'
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: current
+
+      - name: Set up Go
+        if: matrix.tool == 'gotestsum'
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Set up Python
+        if: matrix.tool == 'pytest'
+        uses: actions/setup-python@v7
+        with:
+          python-version: 3.x
+
+      - name: Set up Node.js
+        if: matrix.tool == 'vitest' || matrix.tool == 'jest'
+        uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Run the project with one retry
+        run: tests/runners/run.sh ${{ matrix.tool }} reports
+
+      - name: Upload the reports
+        uses: actions/upload-artifact@v7
+        with:
+          name: reports-${{ matrix.tool }}
+          path: reports/
+
+  check:
+    name: Check the reports
+    needs: run
+    # A tool that failed to run leaves its reports missing, which the check
+    # names; the other tools are still checked.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-runner-reports
+
+      - name: Download the reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: reports-*
+          path: reports
+          merge-multiple: true
+
+      - name: List the reports and tool versions
+        run: |
+          ls -l reports
+          cat reports/versions-*.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the retries Barnacle reads
+        env:
+          RUNNER_REPORTS: ${{ github.workspace }}/reports
+        run: cargo test --locked -p barnacle_core --test runners -- --nocapture
