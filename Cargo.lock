@@ -134,6 +134,9 @@ dependencies = [
 [[package]]
 name = "barnacle_report"
 version = "0.7.0"
+dependencies = [
+ "barnacle_core",
+]
 
 [[package]]
 name = "base64"
