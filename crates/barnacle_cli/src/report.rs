@@ -5,9 +5,10 @@
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 
+use barnacle_core::config::Problem;
 use barnacle_core::model::{CacheStatus, JobSummary, KnownFlaky, SCHEMA_VERSION, TestRef};
 use barnacle_report::format::{self, Cache};
-use barnacle_report::markdown::Block;
+use barnacle_report::markdown::{AlertKind, Block, Document, code};
 use barnacle_report::{JobResult, LineCoverage, SummaryView, TestEntry, TestResults, Timing};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
@@ -103,6 +104,26 @@ pub fn render_markdown(jobs: &[JobSummary], repo_url: Option<&str>) -> String {
     summary_view(jobs, repo_url)
         .to_document(SUMMARY_MARKER)
         .render()
+}
+
+/// The step summary's list of the config's problems. Until they are fixed,
+/// Barnacle does not apply the file's rules.
+pub fn render_config_problems(path: &str, problems: &[Problem]) -> String {
+    let mut doc = Document::new();
+    doc.push(Block::Alert {
+        kind: AlertKind::Warning,
+        text: format!(
+            "{} has problems, so Barnacle does not apply its rules until they are fixed:",
+            code(path)
+        ),
+    });
+    doc.push(Block::BulletList(
+        problems
+            .iter()
+            .map(|p| format!("{}: {}", code(&p.at), p.message))
+            .collect(),
+    ));
+    doc.render()
 }
 
 /// Renders sticky PR comment Markdown including the deflate-compressed,
