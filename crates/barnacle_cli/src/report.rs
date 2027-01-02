@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 
-use barnacle_core::config::Problem;
+use barnacle_core::config::{Columns, Problem};
 use barnacle_core::model::{CacheStatus, JobSummary, KnownFlaky, SCHEMA_VERSION, TestRef};
 use barnacle_report::format::{self, Cache};
 use barnacle_report::markdown::{AlertKind, Block, Document, code};
@@ -37,13 +37,38 @@ struct EmbeddedState {
     jobs: Vec<JobSummary>,
 }
 
+/// The comment's columns and the notes under its table, from the config's
+/// `comment` section.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Layout {
+    pub columns: Columns,
+    pub notes: Vec<Block>,
+}
+
+/// The note under the comment's table when the config does not parse: the
+/// comment is then written as without the file.
+pub fn config_note(path: &str, problems: &[Problem]) -> Block {
+    let listed: Vec<String> = problems
+        .iter()
+        .map(|p| format!("{}: {}", code(&p.at), p.message))
+        .collect();
+    Block::Alert {
+        kind: AlertKind::Warning,
+        text: format!(
+            "{} has problems, so this comment uses its defaults until they are fixed: {}",
+            code(path),
+            listed.join("; ")
+        ),
+    }
+}
+
 /// The view of `jobs`, the same for the step summary and the PR comment.
 pub fn summary_view(jobs: &[JobSummary], repo_url: Option<&str>) -> SummaryView {
     let results: Vec<JobResult> = jobs.iter().map(job_result).collect();
     barnacle_report::summary_view(&results, repo_url)
 }
 
-fn job_result(job: &JobSummary) -> JobResult {
+pub fn job_result(job: &JobSummary) -> JobResult {
     JobResult {
         job_name: job.job_name.clone(),
         flag: job.flag.clone(),
@@ -138,8 +163,15 @@ pub fn render_config_problems(path: &str, problems: &[Problem]) -> String {
 
 /// Renders sticky PR comment Markdown including the deflate-compressed,
 /// base64-encoded state comment used for stateless multi-job rollups.
-pub fn render_sticky_comment(jobs: &[JobSummary], repo_url: Option<&str>) -> String {
-    let mut doc = summary_view(jobs, repo_url).to_document(SUMMARY_MARKER);
+pub fn render_sticky_comment(
+    jobs: &[JobSummary],
+    repo_url: Option<&str>,
+    layout: &Layout,
+) -> String {
+    let mut view = summary_view(jobs, repo_url);
+    view.columns = layout.columns;
+    view.notes.extend(layout.notes.iter().cloned());
+    let mut doc = view.to_document(SUMMARY_MARKER);
     if !jobs.is_empty() {
         doc.push(Block::HtmlComment(format!(
             "{STATE_TAG}{}",
@@ -316,6 +348,7 @@ mod tests {
         let sticky = render_sticky_comment(
             std::slice::from_ref(&rust_job),
             Some("https://github.com/rusty-crab-labs/barnacle"),
+            &Layout::default(),
         );
         assert!(sticky.contains(STATE_COMMENT_PREFIX));
         assert!(sticky.is_ascii());
@@ -345,7 +378,7 @@ mod tests {
         let mut job = JobSummary::new("test", "rust");
         job.tests = Some(TestSummary::from_cases(&cases));
 
-        let sticky = render_sticky_comment(std::slice::from_ref(&job), None);
+        let sticky = render_sticky_comment(std::slice::from_ref(&job), None, &Layout::default());
         let extracted = extract_summaries(&sticky);
         assert_eq!(extracted, [job]);
         let md = render_markdown(&extracted, None);
@@ -575,7 +608,7 @@ mod tests {
             };
             jobs.push(j);
         }
-        let sticky = render_sticky_comment(&jobs, None);
+        let sticky = render_sticky_comment(&jobs, None, &Layout::default());
         assert!(sticky.len() < 65_536);
         let extracted = extract_summaries(&sticky);
         assert_eq!(extracted.len(), 80);

@@ -139,7 +139,11 @@ fn analyze_and_render_multi_job_rollup_without_state_blob() {
     };
     fs::write(
         &existing_sticky,
-        barnacle_cli::report::render_sticky_comment(&[py_job], None),
+        barnacle_cli::report::render_sticky_comment(
+            &[py_job],
+            None,
+            &barnacle_cli::report::Layout::default(),
+        ),
     )
     .unwrap();
 
@@ -401,8 +405,11 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
     // cleanup (`DELETE`) is also verified.
     // Another user's marker comment, listed first: never merged, edited or
     // deleted.
-    let forged =
-        barnacle_cli::report::render_sticky_comment(&[JobSummary::new("Forged", "forged")], None);
+    let forged = barnacle_cli::report::render_sticky_comment(
+        &[JobSummary::new("Forged", "forged")],
+        None,
+        &barnacle_cli::report::Layout::default(),
+    );
     let state = Arc::new(Mutex::new(MockState {
         comments: vec![(1, forged.clone(), 7)],
         next_id: 100,
@@ -476,7 +483,11 @@ fn sticky_comment_creates_merges_and_cleans_duplicates_over_http() {
                     head_sha: Some("deadbeef1234".to_owned()),
                     ..JobSummary::new("Go tests", "go")
                 };
-                let dup_body = barnacle_cli::report::render_sticky_comment(&[raced_job], None);
+                let dup_body = barnacle_cli::report::render_sticky_comment(
+                    &[raced_job],
+                    None,
+                    &barnacle_cli::report::Layout::default(),
+                );
                 let dup_id = st.next_id;
                 st.next_id += 1;
                 st.comments.push((dup_id, dup_body, ACTIONS_BOT_ID));
@@ -1793,4 +1804,82 @@ fn run_reports_config_problems_in_the_step_summary() {
     let (step, stderr) = run(&dir.join("missing.yml"));
     assert!(!step.contains("[!WARNING]"), "{step}");
     assert!(!stderr.contains("yml"), "{stderr}");
+}
+
+#[test]
+fn comment_subcommand_creates_no_comment_when_nothing_in_when_fires() {
+    let dir = temp_dir("comment-when");
+    let summary_json = dir.join("job.json");
+    run_from_args([
+        "barnacle",
+        "analyze",
+        "--flag",
+        "rust",
+        "--job-timing",
+        "false",
+        "--junit",
+        fixture("nextest-junit.xml").to_str().unwrap(),
+        "--out",
+        summary_json.to_str().unwrap(),
+    ])
+    .unwrap();
+    let config = dir.join("barnacle.yml");
+    // The summaries carry no baselines, so neither can fire here.
+    fs::write(&config, "comment:\n  when: [duration, coverage]\n").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let methods = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&methods);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let (method, path, _) = read_http_request(&mut stream);
+            let body = if path == "/graphql" {
+                VIEWER_REPLY
+            } else {
+                seen.lock().unwrap().push(method);
+                "[]"
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+
+    let output = barnacle_cmd()
+        .args([
+            "comment",
+            "--summary",
+            summary_json.to_str().unwrap(),
+            "--repo",
+            "o/r",
+            "--pr",
+            "12",
+            "--github-token",
+            "t",
+            "--api-url",
+            &format!("http://{addr}"),
+            "--step-summary",
+            "false",
+            "--config",
+            config.to_str().unwrap(),
+        ])
+        .env_remove("GITHUB_ACTIONS")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("no PR #12 comment created: the config's `comment.when`"),
+        "{stderr}"
+    );
+    assert_eq!(*methods.lock().unwrap(), ["GET"]);
+    let _ = fs::remove_dir_all(dir);
 }

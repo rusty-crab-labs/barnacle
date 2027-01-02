@@ -8,7 +8,9 @@ use barnacle_core::github_jobs::{JobLookup, analyze_jobs_json};
 use barnacle_core::model::{JobSummary, JobTiming};
 use serde::Deserialize;
 
-use crate::report::{COMMENT_MARKER, extract_summaries, merge_summaries, render_sticky_comment};
+use crate::report::{
+    COMMENT_MARKER, Layout, extract_summaries, merge_summaries, render_sticky_comment,
+};
 use crate::retry::{self, Failure, Policy};
 
 const API_VERSION: &str = "2022-11-28";
@@ -39,6 +41,10 @@ pub struct GitHubClient {
     token: String,
     verify_delay: Option<Duration>,
     retry: Policy,
+    layout: Layout,
+    /// Whether a PR without the comment gets one; an existing one is
+    /// always updated, so it never shows results a later push fixed.
+    create: bool,
 }
 
 /// A GitHub API request that failed and is not retried further.
@@ -144,6 +150,8 @@ pub enum UpsertOutcome {
     /// The PR has more comments than one scan reads and none of them holds
     /// the marker.
     TooManyComments,
+    /// The PR has no comment, and the config's `when` does not create one.
+    NotCreated,
 }
 
 impl UpsertOutcome {
@@ -172,6 +180,8 @@ impl GitHubClient {
             token: token.into(),
             verify_delay: None,
             retry: RETRY,
+            layout: Layout::default(),
+            create: true,
         }
     }
 
@@ -191,6 +201,12 @@ impl GitHubClient {
     #[must_use]
     pub fn with_comment_verify(mut self, delay: Duration) -> Self {
         self.verify_delay = Some(delay);
+        self
+    }
+
+    pub fn with_comment_layout(mut self, layout: Layout, create: bool) -> Self {
+        self.layout = layout;
+        self.create = create;
         self
     }
 
@@ -234,7 +250,7 @@ impl GitHubClient {
         }
 
         let merged = merge_summaries(prior_jobs, incoming.clone());
-        let body = render_sticky_comment(&merged, repo_url);
+        let body = render_sticky_comment(&merged, repo_url, &self.layout);
         let outcome = self.write_comment(repo, pr_number, author, &existing, &body)?;
         if outcome.wrote()
             && let Some(delay) = self.verify_delay
@@ -262,6 +278,9 @@ impl GitHubClient {
             }
             if !scan.complete {
                 return Ok(UpsertOutcome::TooManyComments);
+            }
+            if !self.create {
+                return Ok(UpsertOutcome::NotCreated);
             }
             match self.send_comment_body(Method::Post, &post_url, body) {
                 Ok(created) => {
@@ -347,7 +366,7 @@ impl GitHubClient {
                 return Ok(());
             }
             let merged = merge_summaries(stored, missing);
-            let body = render_sticky_comment(&merged, repo_url);
+            let body = render_sticky_comment(&merged, repo_url, &self.layout);
             if !self
                 .write_comment(repo, pr_number, author, &comments, &body)?
                 .wrote()
@@ -598,6 +617,8 @@ fn pr_from_ref(git_ref: &str) -> Option<u64> {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    use barnacle_core::config::Columns;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -926,6 +947,38 @@ mod tests {
     }
 
     #[test]
+    fn updates_but_does_not_create_a_comment_it_is_not_to_create() {
+        let layout = Layout {
+            columns: Columns {
+                tests: true,
+                coverage: false,
+                duration: false,
+                cache: false,
+            },
+            notes: Vec::new(),
+        };
+        let mock = MockComments::start_empty();
+        let outcome = mock
+            .client()
+            .with_comment_layout(layout.clone(), false)
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap();
+        assert_eq!(outcome, UpsertOutcome::NotCreated);
+        assert_eq!(mock.posts(), 0);
+
+        let mock = MockComments::start(&[job("ubuntu", 1)]);
+        let outcome = mock
+            .client()
+            .with_comment_layout(layout, false)
+            .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
+            .unwrap();
+        assert!(matches!(outcome, UpsertOutcome::Updated { .. }));
+        assert_eq!(mock.keys(), ["coverage", "ubuntu"]);
+        let body = mock.body();
+        assert!(body.contains("| Job | Flag | Tests |\n"), "{body}");
+    }
+
+    #[test]
     fn does_not_create_a_comment_when_pages_remain_unread() {
         let mock = MockComments::start(&[job("ubuntu", 1)]);
         mock.prepend_comments(MAX_COMMENT_PAGES * PER_PAGE);
@@ -943,7 +996,7 @@ mod tests {
         let mock = MockComments::start(&[job("ubuntu", 1)]);
         let mut forged = job("forged", 1);
         forged.head_sha = None;
-        mock.prepend_foreign(render_sticky_comment(&[forged], None));
+        mock.prepend_foreign(render_sticky_comment(&[forged], None, &Layout::default()));
         let outcome = mock
             .client()
             .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
@@ -956,7 +1009,11 @@ mod tests {
     #[test]
     fn creates_its_own_comment_beside_a_forged_one() {
         let mock = MockComments::start_empty();
-        mock.prepend_foreign(render_sticky_comment(&[job("forged", 1)], None));
+        mock.prepend_foreign(render_sticky_comment(
+            &[job("forged", 1)],
+            None,
+            &Layout::default(),
+        ));
         let outcome = mock
             .client()
             .upsert_sticky_comment("o/r", 1, vec![job("coverage", 1)], None)
@@ -970,7 +1027,11 @@ mod tests {
     #[test]
     fn finds_the_comment_of_a_personal_token() {
         let mock = MockComments::serve(MockState {
-            body: Some(render_sticky_comment(&[job("ubuntu", 1)], None)),
+            body: Some(render_sticky_comment(
+                &[job("ubuntu", 1)],
+                None,
+                &Layout::default(),
+            )),
             author: 99,
             ..MockState::default()
         });
@@ -1137,7 +1198,7 @@ mod tests {
     impl MockComments {
         fn start(jobs: &[JobSummary]) -> Self {
             Self::serve(MockState {
-                body: Some(render_sticky_comment(jobs, None)),
+                body: Some(render_sticky_comment(jobs, None, &Layout::default())),
                 ..MockState::default()
             })
         }
@@ -1182,7 +1243,8 @@ mod tests {
 
         /// The next comment read after this job's write returns `jobs`.
         fn clobber_after_patch(&self, jobs: &[JobSummary]) {
-            self.state.lock().unwrap().clobber = Some(render_sticky_comment(jobs, None));
+            self.state.lock().unwrap().clobber =
+                Some(render_sticky_comment(jobs, None, &Layout::default()));
         }
 
         /// Every comment read after a write returns `jobs`.
@@ -1220,6 +1282,10 @@ mod tests {
 
         fn patches(&self) -> usize {
             self.state.lock().unwrap().patches
+        }
+
+        fn body(&self) -> String {
+            self.state.lock().unwrap().body.clone().unwrap_or_default()
         }
 
         fn posts(&self) -> usize {
