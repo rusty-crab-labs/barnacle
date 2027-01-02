@@ -1,6 +1,7 @@
 //! The repository's `.github/barnacle.yml`: rules for the pull request
-//! check. The CLI validates the file in its checkout; the ingest service
-//! reads it from the pull request's base branch.
+//! check, and when the pull request comment is written and what its job
+//! table shows. The CLI validates the file in its checkout; the ingest
+//! service reads it from the pull request's base branch.
 //!
 //! A top-level section this release does not know is ignored, so a file
 //! written for a newer release still validates. Within a known section an
@@ -25,8 +26,66 @@ pub const DEFAULT_COVERAGE_DROP: f64 = 0.5;
 pub struct Config {
     /// `None` without a `check` section: the repository has no check.
     pub check: Option<Check>,
+    pub comment: Comment,
     /// Top-level sections this release does not know, in file order.
     pub ignored: Vec<String>,
+}
+
+impl Config {
+    /// The rules the comment's triggers compare with: the `check` section's,
+    /// or the default limits without one, so the comment and the check agree
+    /// on what a regression is.
+    pub fn rules(&self) -> Check {
+        self.check.clone().unwrap_or_default()
+    }
+}
+
+/// The `comment` section.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Comment {
+    pub when: When,
+    pub columns: Columns,
+}
+
+/// When the pull request comment is created. Once it exists, every upload
+/// updates it, so it never shows a failure a later push fixed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum When {
+    #[default]
+    Always,
+    Off,
+    /// Once one of these fires for the latest push.
+    Fires(Vec<Trigger>),
+}
+
+/// A rule whose firing creates the comment, compared as the check compares
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    Tests,
+    Flaky,
+    Duration,
+    Coverage,
+}
+
+/// The job table's columns besides Job and Flag, which always show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Columns {
+    pub tests: bool,
+    pub coverage: bool,
+    pub duration: bool,
+    pub cache: bool,
+}
+
+impl Default for Columns {
+    fn default() -> Self {
+        Self {
+            tests: true,
+            coverage: true,
+            duration: true,
+            cache: true,
+        }
+    }
 }
 
 /// The `check` section. A rule the file leaves out is [`Mode::Off`].
@@ -56,6 +115,13 @@ pub struct Rule {
     pub flags: Globs,
 }
 
+impl Rule {
+    /// Whether the rule applies to the job and flag.
+    pub fn covers(&self, job: &str, flag: &str) -> bool {
+        self.jobs.matches(job) && self.flags.matches(flag)
+    }
+}
+
 /// Fires when a job's duration is above its p50 by both limits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DurationRule {
@@ -63,6 +129,15 @@ pub struct DurationRule {
     /// Percent above the p50.
     pub increase: f64,
     pub min: Duration,
+}
+
+impl DurationRule {
+    /// Whether `duration` is above `p50` by more than both limits.
+    pub fn fires(&self, duration: Duration, p50: Duration) -> bool {
+        duration.checked_sub(p50).is_some_and(|over| {
+            over > self.min && over.as_secs_f64() * 100.0 > p50.as_secs_f64() * self.increase
+        })
+    }
 }
 
 impl Default for DurationRule {
@@ -82,6 +157,15 @@ pub struct CoverageRule {
     pub rule: Rule,
     pub drop: f64,
     pub target: Option<f64>,
+}
+
+impl CoverageRule {
+    /// Whether coverage at `percent` dropped more than `drop` points below
+    /// `base`, or is below `target`.
+    pub fn fires(&self, percent: f64, base: Option<f64>) -> bool {
+        base.is_some_and(|base| base - percent > self.drop)
+            || self.target.is_some_and(|target| percent < target)
+    }
 }
 
 impl Default for CoverageRule {
@@ -248,10 +332,84 @@ impl Parser {
         for (key, value) in self.entries(doc, "file") {
             match key {
                 "check" => config.check = Some(self.check(value)),
+                "comment" => config.comment = self.comment(value),
                 other => config.ignored.push(other.to_owned()),
             }
         }
         config
+    }
+
+    fn comment(&mut self, value: &Yaml) -> Comment {
+        let mut comment = Comment::default();
+        if !matches!(value, Yaml::Hash(_) | Yaml::Null) {
+            self.problem("comment", "expected settings such as `when: always`");
+            return comment;
+        }
+        for (key, value) in self.entries(value, "comment") {
+            let at = format!("comment.{key}");
+            match key {
+                "when" => comment.when = self.when(value, &at),
+                "columns" => comment.columns = self.columns(value, &at),
+                _ => self.problem(&at, "unknown key; expected when or columns"),
+            }
+        }
+        comment
+    }
+
+    fn when(&mut self, value: &Yaml, at: &str) -> When {
+        const EXPECTED: &str = "expected always, off, or a list of tests, flaky, duration and \
+                                coverage";
+        let items = match value {
+            Yaml::String(s) if s == "always" => return When::Always,
+            Yaml::String(s) if s == "off" => return When::Off,
+            Yaml::Array(items) if !items.is_empty() => items,
+            _ => {
+                self.problem(at, EXPECTED);
+                return When::Always;
+            }
+        };
+        let mut triggers = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let item_at = format!("{at}[{i}]");
+            match item.as_str() {
+                Some("tests") => triggers.push(Trigger::Tests),
+                Some("flaky") => triggers.push(Trigger::Flaky),
+                Some("duration") => triggers.push(Trigger::Duration),
+                Some("coverage") => triggers.push(Trigger::Coverage),
+                Some(rule @ ("test-duration" | "patch-coverage")) => self.problem(
+                    &item_at,
+                    format!("`{rule}` cannot create the comment yet; expected tests, flaky, duration or coverage"),
+                ),
+                _ => self.problem(&item_at, "expected tests, flaky, duration or coverage"),
+            }
+        }
+        When::Fires(triggers)
+    }
+
+    fn columns(&mut self, value: &Yaml, at: &str) -> Columns {
+        let Yaml::Array(items) = value else {
+            self.problem(at, "expected a list, such as [tests, duration]");
+            return Columns::default();
+        };
+        let mut columns = Columns {
+            tests: false,
+            coverage: false,
+            duration: false,
+            cache: false,
+        };
+        for (i, item) in items.iter().enumerate() {
+            match item.as_str() {
+                Some("tests") => columns.tests = true,
+                Some("coverage") => columns.coverage = true,
+                Some("duration") => columns.duration = true,
+                Some("cache") => columns.cache = true,
+                _ => self.problem(
+                    &format!("{at}[{i}]"),
+                    "expected tests, coverage, duration or cache",
+                ),
+            }
+        }
+        columns
     }
 
     fn check(&mut self, value: &Yaml) -> Check {
@@ -510,6 +668,9 @@ check:
     target: 90%
     flags: [unit]
 comment:
+  when: [tests, coverage]
+  columns: [tests, duration]
+notify:
   when: always
 "#;
 
@@ -531,7 +692,19 @@ comment:
         assert_eq!(check.patch_coverage.target, Some(90.0));
         assert!(check.patch_coverage.rule.flags.matches("unit"));
         assert!(!check.patch_coverage.rule.flags.matches("e2e"));
-        assert_eq!(config.ignored, ["comment"]);
+        assert_eq!(
+            config.comment,
+            Comment {
+                when: When::Fires(vec![Trigger::Tests, Trigger::Coverage]),
+                columns: Columns {
+                    tests: true,
+                    coverage: false,
+                    duration: true,
+                    cache: false,
+                },
+            }
+        );
+        assert_eq!(config.ignored, ["notify"]);
     }
 
     #[test]
@@ -581,6 +754,110 @@ comment:
     }
 
     #[test]
+    fn reads_when_to_comment_and_its_columns() {
+        let comment = |input: &str| parse(input).unwrap().comment;
+        assert_eq!(comment(""), Comment::default());
+        assert_eq!(comment("comment:\n"), Comment::default());
+        assert_eq!(comment("comment:\n  when: off\n").when, When::Off);
+        assert_eq!(comment("comment:\n  when: always\n").when, When::Always);
+        assert_eq!(
+            comment("comment:\n  when: [flaky, duration]\n").when,
+            When::Fires(vec![Trigger::Flaky, Trigger::Duration])
+        );
+        assert_eq!(
+            comment("comment:\n  columns: []\n").columns,
+            Columns {
+                tests: false,
+                coverage: false,
+                duration: false,
+                cache: false,
+            }
+        );
+        assert_eq!(
+            comment("comment:\n  columns: [cache, coverage]\n").columns,
+            Columns {
+                tests: false,
+                coverage: true,
+                duration: false,
+                cache: true,
+            }
+        );
+    }
+
+    #[test]
+    fn reports_comment_problems() {
+        let input = "comment:\n  when: [tests, test-duration, lint]\n  columns: [queue]\n  \
+                     mode: quiet\n";
+        let problems: Vec<String> = parse(input)
+            .unwrap_err()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            problems,
+            [
+                "comment.when[1]: `test-duration` cannot create the comment yet; expected tests, \
+                 flaky, duration or coverage",
+                "comment.when[2]: expected tests, flaky, duration or coverage",
+                "comment.columns[0]: expected tests, coverage, duration or cache",
+                "comment.mode: unknown key; expected when or columns",
+            ]
+        );
+        let problem = |input: &str| parse(input).unwrap_err()[0].to_string();
+        assert_eq!(
+            problem("comment: quiet\n"),
+            "comment: expected settings such as `when: always`"
+        );
+        assert_eq!(
+            problem("comment:\n  when: []\n"),
+            "comment.when: expected always, off, or a list of tests, flaky, duration and coverage"
+        );
+        assert_eq!(
+            problem("comment:\n  when: sometimes\n"),
+            "comment.when: expected always, off, or a list of tests, flaky, duration and coverage"
+        );
+        assert_eq!(
+            problem("comment:\n  columns: tests\n"),
+            "comment.columns: expected a list, such as [tests, duration]"
+        );
+    }
+
+    #[test]
+    fn compares_as_the_check_does() {
+        let secs = Duration::from_secs;
+        let rules = parse("check:\n  duration:\n    increase: 50%\n    min: 10s\n")
+            .unwrap()
+            .rules();
+        // 30s over a 60s p50: past the 10s, not past 50%.
+        assert!(!rules.duration.fires(secs(90), secs(60)));
+        assert!(rules.duration.fires(secs(100), secs(60)));
+        // 50% over a 10s p50, but only 5s.
+        assert!(!rules.duration.fires(secs(16), secs(10)));
+        assert!(!rules.duration.fires(secs(50), secs(60)));
+        // No check section: the default limits, 20% and 30s.
+        let defaults = Config::default().rules();
+        assert!(!defaults.duration.fires(secs(125), secs(100)));
+        assert!(defaults.duration.fires(secs(131), secs(100)));
+
+        assert!(!defaults.coverage.fires(79.6, Some(80.0)));
+        assert!(defaults.coverage.fires(79.4, Some(80.0)));
+        assert!(!defaults.coverage.fires(10.0, None));
+        let floor = parse("check:\n  coverage:\n    target: 80\n")
+            .unwrap()
+            .rules();
+        assert!(floor.coverage.fires(79.9, None));
+        assert!(!floor.coverage.fires(80.0, Some(80.0)));
+
+        let jobs = parse("check:\n  tests:\n    jobs: [\"test*\"]\n    flags: [\"!e2e\"]\n")
+            .unwrap()
+            .rules()
+            .tests;
+        assert!(jobs.covers("test (ubuntu)", "unit"));
+        assert!(!jobs.covers("lint", "unit"));
+        assert!(!jobs.covers("test", "e2e"));
+    }
+
+    #[test]
     fn reads_off_as_a_mode() {
         let check = parse("check:\n  tests: off\n  flaky:\n    mode: off\n")
             .unwrap()
@@ -592,7 +869,7 @@ comment:
 
     #[test]
     fn has_no_check_without_the_section() {
-        for input in ["", "# nothing yet\n", "comment:\n  when: off\n"] {
+        for input in ["", "# nothing yet\n", "notify:\n  when: off\n"] {
             assert_eq!(parse(input).unwrap().check, None, "{input:?}");
         }
         assert_eq!(parse("check:\n").unwrap().check, Some(Check::default()));
