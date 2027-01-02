@@ -148,8 +148,9 @@ tool that writes one of these formats works, in any language. The tools named
 below are examples, not a complete list.
 
 - **Tests:** JUnit XML (for example `cargo nextest`, `pytest`, `vitest`,
-  `jest-junit`, `gotestsum`, Maven Surefire / Gradle) and `cargo test` output
-  (human-readable stdout and libtest JSON).
+  `jest-junit`, `gotestsum`, Maven Surefire / Gradle), Jest JSON (`jest --json`
+  and Vitest's `json` reporter, which record tests that passed on a retry) and
+  `cargo test` output (human-readable stdout and libtest JSON).
 - **Coverage:** LCOV (for example `cargo llvm-cov --lcov`, `vitest`/`jest`,
   `pytest-cov`), `cargo llvm-cov --json`, and Cobertura XML (for example
   `pytest-cov`, `gocover-cobertura`, Java Cobertura).
@@ -173,9 +174,9 @@ the Action:
     coverage: coverage/lcov.info
 ```
 
-`junit` takes JUnit XML only. `tests` takes JUnit XML or `cargo test` output,
-and `coverage` takes any coverage format; both pick the format from the first
-character of each file (`<` is XML, `{` is JSON). Each input takes a path or
+`junit` takes JUnit XML only. `tests` takes JUnit XML, Jest JSON or
+`cargo test` output, and `coverage` takes any coverage format; both pick the
+format from the first character of each file (`<` is XML, `{` is JSON). Each input takes a path or
 newline-separated globs.
 [Report formats](https://docs.barnacleci.dev/report-formats) lists what
 Barnacle reads from each format, so you can check a tool's output against it.

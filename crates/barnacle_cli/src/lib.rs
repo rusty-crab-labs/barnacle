@@ -78,7 +78,7 @@ struct AnalyzeArgs {
     #[arg(long)]
     matrix: Option<String>,
 
-    /// Test output paths or globs (JUnit XML or `cargo test` text/JSON).
+    /// Test output paths or globs (JUnit XML, Jest JSON, or `cargo test` text/JSON).
     #[arg(long)]
     tests: Vec<String>,
 
@@ -378,13 +378,16 @@ fn analyze(args: &AnalyzeArgs) -> Result<Analysis> {
             junit::parse,
         )
     });
+    let root = std::env::current_dir()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let test_cases = paths.tests.iter().map(|path| {
         read_report(
             path,
             paths.detected,
             "test report",
             "test report",
-            parse_tests,
+            |input| parse_tests(input, &root),
         )
     });
     let mut all_cases = Vec::new();

@@ -3,15 +3,24 @@
 
 use crate::Result;
 use crate::model::{CoverageReport, TestCase};
-use crate::{cargo_test, coverage, junit};
+use crate::{cargo_test, coverage, jest_json, junit};
 
-pub fn parse_tests(input: &str) -> Result<Vec<TestCase>> {
+/// Test file paths in a Jest JSON report become relative to `root`, the
+/// working directory.
+pub fn parse_tests(input: &str, root: &str) -> Result<Vec<TestCase>> {
     let trimmed = strip_bom(input).trim_start();
     if trimmed.starts_with('<') {
-        junit::parse(trimmed)
-    } else {
-        cargo_test::parse(input)
+        return junit::parse(trimmed);
     }
+    // The libtest JSON stream is objects too, one per line.
+    if trimmed.starts_with('{') {
+        match jest_json::parse(trimmed, root) {
+            Ok(cases) => return Ok(cases),
+            Err(err) if trimmed.contains("\"testResults\"") => return Err(err),
+            Err(_) => {}
+        }
+    }
+    cargo_test::parse(input)
 }
 
 pub fn parse_coverage(input: &str) -> Result<CoverageReport> {
@@ -38,12 +47,22 @@ mod tests {
     fn detects_test_formats() {
         let junit_cases = parse_tests(
             "\u{feff}<?xml version=\"1.0\"?><testsuite><testcase name=\"a\"/></testsuite>",
+            "",
         )
         .unwrap();
         assert_eq!(junit_cases.len(), 1);
 
-        let cargo_cases = parse_tests("running 1 test\ntest foo ... ok\n").unwrap();
+        let cargo_cases = parse_tests("running 1 test\ntest foo ... ok\n", "").unwrap();
         assert_eq!(cargo_cases.len(), 1);
+
+        let libtest = r#"{ "type": "test", "event": "ok", "name": "foo" }"#;
+        assert_eq!(parse_tests(libtest, "").unwrap().len(), 1);
+
+        let jest = r#"{"testResults":[{"name":"/w/a.test.js","assertionResults":[{"title":"a","status":"passed"}]}]}"#;
+        let jest_cases = parse_tests(jest, "/w").unwrap();
+        assert_eq!(jest_cases[0].suite, "a.test.js");
+
+        assert!(parse_tests(r#"{"testResults":null}"#, "").is_err());
     }
 
     #[test]

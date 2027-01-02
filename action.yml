@@ -20,7 +20,7 @@ inputs:
     required: false
     default: ''
   tests:
-    description: Test report path or newline-separated globs (JUnit XML or cargo test output).
+    description: Test report path or newline-separated globs (JUnit XML, Jest JSON or cargo test output).
     required: false
     default: ''
   coverage:
