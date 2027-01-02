@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use barnacle_core::config::{self, Problem};
 use barnacle_core::coverage;
 use barnacle_core::detect::{parse_coverage, parse_tests};
 use barnacle_core::github_jobs::{JobLookup, analyze_jobs_json, cache_status_from_inputs};
@@ -22,7 +23,7 @@ use barnacle_proto::ingest::v1::CommentWriter;
 use clap::{Args, Parser, Subcommand};
 
 use crate::github::{GitHubClient, UpsertOutcome, detect_pr_number};
-use crate::report::{extract_summaries, merge_summaries, render_markdown};
+use crate::report::{extract_summaries, merge_summaries, render_config_problems, render_markdown};
 
 /// Longer than a concurrent job's read-then-write of the comment (about a
 /// second), so an overwrite has happened by the time this job checks.
@@ -285,6 +286,11 @@ struct RunArgs {
     /// Fail instead of warning when `GITHUB_TOKEN` lacks `pull-requests: write`.
     #[arg(long, default_value_t = false)]
     strict_permissions: bool,
+
+    /// The repository's Barnacle config, checked on every run so a broken
+    /// file shows in the pull request that changes it.
+    #[arg(long, default_value = config::PATH)]
+    config: PathBuf,
 }
 
 /// Parses `args` like the binary, but returns a usage error, `--help` or
@@ -725,8 +731,16 @@ fn cmd_run(args: &RunArgs) -> Result<()> {
         .as_deref()
         .map(|repo| format!("{}/{repo}", args.server_url.trim_end_matches('/')));
 
+    let problems = check_config(&args.config);
     if args.step_summary {
-        let md = render_markdown(std::slice::from_ref(&summary), repo_url.as_deref());
+        let mut md = render_markdown(std::slice::from_ref(&summary), repo_url.as_deref());
+        if !problems.is_empty() {
+            md.push('\n');
+            md.push_str(&render_config_problems(
+                &args.config.display().to_string(),
+                &problems,
+            ));
+        }
         write_step_summary(&md)?;
     }
 
@@ -902,6 +916,37 @@ fn env_repo_url() -> Option<String> {
         non_empty_env("GITHUB_SERVER_URL").unwrap_or_else(|| "https://github.com".to_owned());
     let repo = non_empty_env("GITHUB_REPOSITORY")?;
     Some(format!("{}/{repo}", server.trim_end_matches('/')))
+}
+
+/// The config's problems, warned about; none when the file is missing or
+/// valid. A read error only warns: the file does not affect this run.
+fn check_config(path: &Path) -> Vec<Problem> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(err) => {
+            warn(&format!("failed to read {}: {err}", path.display()));
+            return Vec::new();
+        }
+    };
+    match config::parse(&text) {
+        Ok(config) => {
+            if !config.ignored.is_empty() {
+                eprintln!(
+                    "barnacle: {} sections this release does not read: {}",
+                    path.display(),
+                    config.ignored.join(", ")
+                );
+            }
+            Vec::new()
+        }
+        Err(problems) => {
+            for problem in &problems {
+                warn(&format!("{}: {problem}", path.display()));
+            }
+            problems
+        }
+    }
 }
 
 fn write_step_summary(markdown: &str) -> Result<()> {

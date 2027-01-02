@@ -1724,3 +1724,73 @@ fn copy_fixture(name: &str, to: &Path) {
     fs::create_dir_all(to.parent().unwrap()).unwrap();
     fs::copy(fixture(name), to).unwrap();
 }
+
+#[test]
+fn run_reports_config_problems_in_the_step_summary() {
+    let dir = temp_dir("config");
+    let run = |config: &Path| {
+        let step = dir.join("step.md");
+        let _ = fs::remove_file(&step);
+        let output = barnacle_cmd()
+            .args([
+                "run",
+                "--junit",
+                fixture("nextest-junit.xml").to_str().unwrap(),
+                "--comment",
+                "false",
+                "--config",
+                config.to_str().unwrap(),
+                "--out",
+                dir.join("out.json").to_str().unwrap(),
+            ])
+            .env("GITHUB_STEP_SUMMARY", &step)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        (
+            fs::read_to_string(&step).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    let broken = dir.join("broken.yml");
+    fs::write(&broken, "check:\n  tests: maybe\n").unwrap();
+    let (step, stderr) = run(&broken);
+    assert!(step.contains("## Barnacle CI\n"), "{step}");
+    assert!(
+        step.contains(&format!(
+            "> [!WARNING]\n> `{}` has problems, so Barnacle does not apply its rules until \
+             they are fixed:\n\n- `check.tests`: `maybe` is not off, warn or fail",
+            broken.display()
+        )),
+        "{step}"
+    );
+    assert!(
+        stderr.contains("check.tests: `maybe` is not off, warn or fail"),
+        "{stderr}"
+    );
+
+    let valid = dir.join("valid.yml");
+    fs::write(&valid, "check:\n  tests: fail\n").unwrap();
+    let (step, stderr) = run(&valid);
+    assert!(!step.contains("[!WARNING]"), "{step}");
+    assert!(!stderr.contains("yml"), "{stderr}");
+
+    let newer = dir.join("newer.yml");
+    fs::write(&newer, "check:\n  tests: fail\ncomment:\n  when: off\n").unwrap();
+    let (step, stderr) = run(&newer);
+    assert!(!step.contains("[!WARNING]"), "{step}");
+    assert!(
+        stderr.contains("sections this release does not read: comment"),
+        "{stderr}"
+    );
+
+    // A directory in place of the file: the run warns and carries on.
+    let (step, stderr) = run(&dir);
+    assert!(!step.contains("[!WARNING]"), "{step}");
+    assert!(stderr.contains("failed to read"), "{stderr}");
+
+    let (step, stderr) = run(&dir.join("missing.yml"));
+    assert!(!step.contains("[!WARNING]"), "{step}");
+    assert!(!stderr.contains("yml"), "{stderr}");
+}
