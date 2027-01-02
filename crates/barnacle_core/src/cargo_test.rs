@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 
-use crate::model::{TestCase, TestStatus, seconds_to_ms, short_message};
+use crate::model::{TestCase, TestStatus, panic_message, seconds_to_ms, short_message};
 use crate::{Error, Result};
 
 pub fn parse(input: &str) -> Result<Vec<TestCase>> {
@@ -181,29 +181,6 @@ fn report_time(outcome: &str) -> u64 {
         .and_then(|(secs, _)| secs.trim().parse::<f64>().ok())
         .map(seconds_to_ms)
         .unwrap_or(0)
-}
-
-/// Extracts `message (location)` from a Rust panic report.
-fn panic_message(lines: &[String]) -> Option<String> {
-    let lines: Vec<&str> = lines
-        .iter()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .collect();
-    for (idx, line) in lines.iter().enumerate() {
-        let Some(pos) = line.find("panicked at ") else {
-            continue;
-        };
-        let location = line[pos + "panicked at ".len()..].trim_end_matches(':');
-        // Rust 1.73+ prints the panic message on the line after the location.
-        return match lines.get(idx + 1) {
-            Some(next) if !next.starts_with("note:") && !next.starts_with("stack backtrace") => {
-                short_message(&format!("{next} ({location})"))
-            }
-            _ => short_message(location),
-        };
-    }
-    lines.first().and_then(|l| short_message(l))
 }
 
 #[cfg(test)]
