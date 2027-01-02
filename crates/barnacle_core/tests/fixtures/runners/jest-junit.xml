@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="3" failures="1" errors="0" time="0.262">
+  <testsuite name="undefined" errors="0" failures="1" skipped="0" timestamp="2027-01-02T13:28:08" time="0.161" tests="3">
+    <testcase classname=" passes" name=" passes" time="0.001">
+    </testcase>
+    <testcase classname=" fails once, then passes" name=" fails once, then passes" time="0">
+    </testcase>
+    <testcase classname=" always fails" name=" always fails" time="0">
+      <failure>Error: expect(received).toBe(expected) // Object.is equality
+
+Expected: 2
+Received: 1
+    at Object.toBe (/home/runner/work/barnacle/barnacle/tests/runners/jest/retry.test.js:15:13)
+    at Promise.finally.completed (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-circus/build/jestAdapterInit.js:1834:28)
+    at new Promise (&lt;anonymous&gt;)
+    at callAsyncCircusFn (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-circus/build/jestAdapterInit.js:1774:10)
+    at _callCircusTest (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-circus/build/jestAdapterInit.js:1167:40)
+    at processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at _runTestInContext (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-circus/build/jestAdapterInit.js:1103:3)
+    at rerunTest (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-circus/build/jestAdapterInit.js:977:7)
+    at _runTestsForDescribeBlockOnce (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-circus/build/jestAdapterInit.js:1033:5)
+    at _runTestsForDescribeBlock (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-circus/build/jestAdapterInit.js:824:5)
+    at run (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-circus/build/jestAdapterInit.js:789:3)
+    at runAndTransformResultsToJestFormat (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-circus/build/jestAdapterInit.js:2300:21)
+    at jestAdapter (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-circus/build/runner.js:111:19)
+    at runTestInternal (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-runner/build/index.js:247:16)
+    at runTest (/home/runner/work/barnacle/barnacle/tests/runners/jest/node_modules/jest-runner/build/index.js:315:7)</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

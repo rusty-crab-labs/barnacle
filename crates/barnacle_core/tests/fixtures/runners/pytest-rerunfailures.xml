@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="3" time="0.033" timestamp="2027-01-02T13:28:25.784387+00:00" hostname="ip-10-0-130-121"><testcase classname="test_retry" name="test_passes" time="0.000" /><testcase classname="test_retry" name="test_fails_once_then_passes" time="0.000" /><testcase classname="test_retry" name="test_fails_once_then_passes" time="0.000" /><testcase classname="test_retry" name="test_always_fails" time="0.000" /><testcase classname="test_retry" name="test_always_fails" time="0.000"><failure message="assert 1 == 2">def test_always_fails():
+&gt;       assert 1 == 2
+E       assert 1 == 2
+
+test_retry.py:14: AssertionError</failure></testcase></testsuite></testsuites>
