@@ -73,6 +73,8 @@ pub enum Trigger {
 pub struct Columns {
     pub tests: bool,
     pub coverage: bool,
+    /// The time the job waited for a runner.
+    pub queue: bool,
     pub duration: bool,
     pub cache: bool,
 }
@@ -82,6 +84,7 @@ impl Default for Columns {
         Self {
             tests: true,
             coverage: true,
+            queue: true,
             duration: true,
             cache: true,
         }
@@ -394,6 +397,7 @@ impl Parser {
         let mut columns = Columns {
             tests: false,
             coverage: false,
+            queue: false,
             duration: false,
             cache: false,
         };
@@ -401,11 +405,12 @@ impl Parser {
             match item.as_str() {
                 Some("tests") => columns.tests = true,
                 Some("coverage") => columns.coverage = true,
+                Some("queue") => columns.queue = true,
                 Some("duration") => columns.duration = true,
                 Some("cache") => columns.cache = true,
                 _ => self.problem(
                     &format!("{at}[{i}]"),
-                    "expected tests, coverage, duration or cache",
+                    "expected tests, coverage, queue, duration or cache",
                 ),
             }
         }
@@ -699,6 +704,7 @@ notify:
                 columns: Columns {
                     tests: true,
                     coverage: false,
+                    queue: false,
                     duration: true,
                     cache: false,
                 },
@@ -769,15 +775,17 @@ notify:
             Columns {
                 tests: false,
                 coverage: false,
+                queue: false,
                 duration: false,
                 cache: false,
             }
         );
         assert_eq!(
-            comment("comment:\n  columns: [cache, coverage]\n").columns,
+            comment("comment:\n  columns: [cache, queue, coverage]\n").columns,
             Columns {
                 tests: false,
                 coverage: true,
+                queue: true,
                 duration: false,
                 cache: true,
             }
@@ -786,7 +794,7 @@ notify:
 
     #[test]
     fn reports_comment_problems() {
-        let input = "comment:\n  when: [tests, test-duration, lint]\n  columns: [queue]\n  \
+        let input = "comment:\n  when: [tests, test-duration, lint]\n  columns: [queue, lint]\n  \
                      mode: quiet\n";
         let problems: Vec<String> = parse(input)
             .unwrap_err()
@@ -799,7 +807,7 @@ notify:
                 "comment.when[1]: `test-duration` cannot create the comment yet; expected tests, \
                  flaky, duration or coverage",
                 "comment.when[2]: expected tests, flaky, duration or coverage",
-                "comment.columns[0]: expected tests, coverage, duration or cache",
+                "comment.columns[1]: expected tests, coverage, queue, duration or cache",
                 "comment.mode: unknown key; expected when or columns",
             ]
         );

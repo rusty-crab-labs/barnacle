@@ -529,6 +529,7 @@ mod tests {
         let md = view(Columns {
             tests: true,
             coverage: false,
+            queue: false,
             duration: true,
             cache: false,
         });
@@ -544,6 +545,7 @@ mod tests {
         let md = view(Columns {
             tests: true,
             coverage: false,
+            queue: false,
             duration: false,
             cache: true,
         });
