@@ -488,6 +488,29 @@ pub fn short_message(text: &str) -> Option<String> {
     Some(truncate_chars(line, MESSAGE_MAX_CHARS))
 }
 
+/// Extracts `message (location)` from a Rust panic report.
+pub(crate) fn panic_message(lines: &[String]) -> Option<String> {
+    let lines: Vec<&str> = lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let Some(pos) = line.find("panicked at ") else {
+            continue;
+        };
+        let location = line[pos + "panicked at ".len()..].trim_end_matches(':');
+        // Rust 1.73+ prints the panic message on the line after the location.
+        return match lines.get(idx + 1) {
+            Some(next) if !next.starts_with("note:") && !next.starts_with("stack backtrace") => {
+                short_message(&format!("{next} ({location})"))
+            }
+            _ => short_message(location),
+        };
+    }
+    lines.first().and_then(|l| short_message(l))
+}
+
 pub fn truncate_chars(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((idx, _)) => format!("{}...", &text[..idx]),
@@ -604,6 +627,29 @@ mod tests {
         let mut expected: Vec<String> = (0..17).map(|i| format!("u{i:02}")).collect();
         expected.extend(["oom0", "oom1", "oom2"].map(String::from));
         assert_eq!(listed, expected);
+    }
+
+    #[test]
+    fn reads_the_panic_after_other_output() {
+        let lines = |text: &str| -> Vec<String> { text.lines().map(str::to_owned).collect() };
+        assert_eq!(
+            panic_message(&lines(
+                "loading\nthread 'a' panicked at src/a.rs:1:2:\nboom"
+            ))
+            .as_deref(),
+            Some("boom (src/a.rs:1:2)")
+        );
+        assert_eq!(
+            panic_message(&lines(
+                "thread 'a' panicked at src/a.rs:1:2:\nnote: run with"
+            ))
+            .as_deref(),
+            Some("src/a.rs:1:2")
+        );
+        assert_eq!(
+            panic_message(&lines("\nno panic here")).as_deref(),
+            Some("no panic here")
+        );
     }
 
     #[test]

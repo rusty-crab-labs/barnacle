@@ -3,7 +3,7 @@
 
 use roxmltree::{Document, Node, ParsingOptions};
 
-use crate::model::{TestCase, TestStatus, seconds_to_ms, short_message};
+use crate::model::{TestCase, TestStatus, panic_message, seconds_to_ms, short_message};
 use crate::{Error, Result};
 
 pub fn parse(input: &str) -> Result<Vec<TestCase>> {
@@ -65,6 +65,16 @@ fn parse_case(node: Node, suite: &str) -> TestCase {
 }
 
 fn failure_message(node: Node) -> Option<String> {
+    // nextest puts only a panic's first line in `message`, with the test's
+    // thread name and ID, and the whole report in the text.
+    let panic = [node.text(), node.attribute("message")]
+        .into_iter()
+        .flatten()
+        .find(|report| report.contains("panicked at "));
+    if let Some(report) = panic {
+        let lines: Vec<String> = report.lines().map(str::to_owned).collect();
+        return panic_message(&lines);
+    }
     node.attribute("message")
         .and_then(short_message)
         .or_else(|| node.text().and_then(short_message))
@@ -91,7 +101,11 @@ mod tests {
         <testcase name="junit::tests::parses" classname="barnacle_core" timestamp="2026-12-01T00:00:00Z" time="0.012">
         </testcase>
         <testcase name="junit::tests::breaks" classname="barnacle_core" time="0.250">
-            <failure message="thread 'junit::tests::breaks' panicked at src/junit.rs:1:1" type="test failure">long output</failure>
+            <failure message="thread &apos;junit::tests::breaks&apos; (27097765) panicked at src/junit.rs:1:1" type="test failure with exit code 101">thread &apos;junit::tests::breaks&apos; (27097765) panicked at src/junit.rs:1:1:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
         </testcase>
         <testcase name="net::retry" classname="barnacle_core" time="1.000">
             <flakyFailure message="timed out" type="test failure"/>
@@ -111,12 +125,36 @@ mod tests {
         assert_eq!(cases[1].status, TestStatus::Failed);
         assert_eq!(
             cases[1].message.as_deref(),
-            Some("thread 'junit::tests::breaks' panicked at src/junit.rs:1:1")
+            Some("assertion `left == right` failed (src/junit.rs:1:1)")
         );
         assert_eq!(cases[2].retries, 1);
         assert!(cases[2].is_flaky());
         assert_eq!(cases[2].status, TestStatus::Passed);
         assert_eq!(cases[3].status, TestStatus::Skipped);
+    }
+
+    #[test]
+    fn reads_panics_without_the_thread_of_the_test() {
+        let xml = r#"<testsuite name="qa">
+  <testcase classname="qa" name="tests::loads_users">
+    <failure message="thread &apos;tests::loads_users&apos; (11) panicked at tests/common.rs:12:5">thread &apos;tests::loads_users&apos; (11) panicked at tests/common.rs:12:5:
+download failed: 404</failure>
+  </testcase>
+  <testcase classname="qa" name="tests::loads_orders">
+    <failure message="thread &apos;tests::loads_orders&apos; (12) panicked at tests/common.rs:12:5">thread &apos;tests::loads_orders&apos; (12) panicked at tests/common.rs:12:5:
+download failed: 404</failure>
+  </testcase>
+  <testcase classname="qa" name="tests::header_only">
+    <failure message="thread &apos;tests::header_only&apos; (13) panicked at src/lib.rs:4:9">long output</failure>
+  </testcase>
+</testsuite>"#;
+        let messages: Vec<Option<String>> =
+            parse(xml).unwrap().into_iter().map(|c| c.message).collect();
+        let shared = Some("download failed: 404 (tests/common.rs:12:5)".to_owned());
+        assert_eq!(
+            messages,
+            [shared.clone(), shared, Some("src/lib.rs:4:9".to_owned())]
+        );
     }
 
     #[test]
