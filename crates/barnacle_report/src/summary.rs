@@ -21,15 +21,16 @@ pub struct JobResult {
     pub tests: Option<TestResults>,
     pub coverage: Option<LineCoverage>,
     pub timing: Option<Timing>,
-    /// The default branch's values the job is compared with, when known.
+    /// The values of the branch the job is compared with, when known.
     pub baseline: Option<Baseline>,
 }
 
-/// A job's values on the default branch. Each value is compared only when
-/// the job reports it too.
+/// A job's values on the branch it is compared with, such as the default
+/// branch or a pull request's base. Each value is compared only when the job
+/// reports it too.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Baseline {
-    /// The default branch, such as `main`.
+    /// The branch, such as `main`.
     pub branch: String,
     /// The days the duration median covers.
     pub window_days: u32,
