@@ -1,6 +1,13 @@
 # Changelog
 
 All notable changes to Barnacle are documented in this file.
+## 0.5.4 (2027-01-02)
+
+### Features
+
+- parse barnacle.yml
+- check barnacle.yml
+
 ## 0.5.3 (2026-12-31)
 
 ### Features

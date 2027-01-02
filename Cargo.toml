@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.3"
+version = "0.5.4"
 categories = ["command-line-utilities", "development-tools::testing"]
 edition = "2024"
 keywords = ["ci", "github-actions", "junit", "coverage", "testing"]
@@ -17,9 +17,9 @@ repository = "https://github.com/rusty-crab-labs/barnacle"
 rust-version = "1.100"
 
 [workspace.dependencies]
-barnacle_core = { path = "crates/barnacle_core", version = "0.5.3" }
-barnacle_proto = { path = "crates/barnacle_proto", version = "0.5.3" }
-barnacle_report = { path = "crates/barnacle_report", version = "0.5.3" }
+barnacle_core = { path = "crates/barnacle_core", version = "0.5.4" }
+barnacle_proto = { path = "crates/barnacle_proto", version = "0.5.4" }
+barnacle_report = { path = "crates/barnacle_report", version = "0.5.4" }
 
 anyhow = "1"
 base64 = "0.23"
