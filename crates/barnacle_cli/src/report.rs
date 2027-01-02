@@ -9,7 +9,9 @@ use barnacle_core::config::Problem;
 use barnacle_core::model::{CacheStatus, JobSummary, KnownFlaky, SCHEMA_VERSION, TestRef};
 use barnacle_report::format::{self, Cache};
 use barnacle_report::markdown::{AlertKind, Block, Document, code};
-use barnacle_report::{JobResult, LineCoverage, SummaryView, TestEntry, TestResults, Timing};
+use barnacle_report::{
+    JobResult, LineCoverage, MessageCount, SummaryView, TestEntry, TestResults, Timing,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use flate2::Compression;
@@ -57,6 +59,14 @@ fn job_result(job: &JobSummary) -> JobResult {
             failures: t.failures.iter().map(test_entry).collect(),
             flaky_tests: t.flaky_tests.iter().map(test_entry).collect(),
             slowest: t.slowest.iter().map(test_entry).collect(),
+            failure_messages: t
+                .failure_messages
+                .iter()
+                .map(|m| MessageCount {
+                    message: m.message.clone(),
+                    count: m.count,
+                })
+                .collect(),
         }),
         coverage: job.coverage.as_ref().map(|c| LineCoverage {
             covered: c.lines_covered,
@@ -322,6 +332,32 @@ mod tests {
         assert_eq!(totals.coverage.as_deref(), Some("90.0% (180/200)"));
         assert_eq!(totals.compute.as_deref(), Some("2m 10s"));
         assert_eq!(totals.wall, None, "fixtures record no job start");
+    }
+
+    #[test]
+    fn groups_failures_by_message_after_a_state_round_trip() {
+        let cases: Vec<TestCase> = (0..70)
+            .map(|i| TestCase {
+                message: Some("download failed: 404".to_owned()),
+                ..TestCase::new("suite", format!("t{i:02}"), TestStatus::Failed)
+            })
+            .collect();
+        let mut job = JobSummary::new("test", "rust");
+        job.tests = Some(TestSummary::from_cases(&cases));
+
+        let sticky = render_sticky_comment(std::slice::from_ref(&job), None);
+        let extracted = extract_summaries(&sticky);
+        assert_eq!(extracted, [job]);
+        let md = render_markdown(&extracted, None);
+        assert!(
+            md.contains(
+                "- **70 tests failed with the same message** - `download failed: 404`: \
+                 `[rust]` `suite::t00`, `[rust]` `suite::t01`, `[rust]` `suite::t02` \
+                 and 67 more\n"
+            ),
+            "{md}"
+        );
+        assert!(!md.contains("omitted"), "{md}");
     }
 
     #[test]
