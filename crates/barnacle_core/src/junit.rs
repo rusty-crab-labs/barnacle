@@ -1,6 +1,8 @@
 //! JUnit XML parser covering the common dialects: cargo-nextest, pytest,
 //! vitest, jest-junit, gotestsum, and Maven Surefire / Gradle.
 
+use std::collections::HashMap;
+
 use roxmltree::{Document, Node, ParsingOptions};
 
 use crate::model::{TestCase, TestStatus, panic_message, seconds_to_ms, short_message};
@@ -22,19 +24,90 @@ pub fn parse(input: &str) -> Result<Vec<TestCase>> {
             )));
         }
     };
+    let pytest =
+        root.tag_name().name() == "testsuites" && root.attribute("name") == Some("pytest tests");
     let mut cases = Vec::new();
-    collect(root, suite, &mut cases);
+    collect(root, suite, pytest, &mut cases);
     Ok(cases)
 }
 
-fn collect(node: Node, suite: &str, out: &mut Vec<TestCase>) {
+fn collect(node: Node, suite: &str, pytest: bool, out: &mut Vec<TestCase>) {
+    let mut cases = Vec::new();
     for child in node.children().filter(Node::is_element) {
         match child.tag_name().name() {
-            "testsuite" => collect(child, child.attribute("name").unwrap_or(suite), out),
-            "testcase" => out.push(parse_case(child, suite)),
+            "testsuite" => collect(child, child.attribute("name").unwrap_or(suite), pytest, out),
+            "testcase" => cases.push(parse_case(child, suite)),
             _ => {}
         }
     }
+    let reruns = if pytest {
+        Reruns::Pytest
+    } else if is_gotestsum(node) {
+        Reruns::Gotestsum
+    } else {
+        Reruns::None
+    };
+    out.extend(merge_reruns(cases, reruns));
+}
+
+/// How a report writes a rerun: most JUnit writers record it inside the
+/// test case (`<flakyFailure>`), these two as the same test case again.
+/// Other writers can repeat a name for different tests, such as jest-junit
+/// for equal titles, so repeats count as reruns only for these two.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reruns {
+    None,
+    /// pytest-rerunfailures writes each attempt in order, an attempt it
+    /// reran as an empty test case; pytest never repeats a test id.
+    Pytest,
+    /// `gotestsum --rerun-fails` writes a package's failed test cases, then
+    /// its passed ones. `go test -count=2` repeats passed tests too, so only
+    /// a repeat with a failure is a rerun.
+    Gotestsum,
+}
+
+fn is_gotestsum(suite: Node) -> bool {
+    suite
+        .children()
+        .filter(|n| n.has_tag_name("properties"))
+        .flat_map(|props| props.children())
+        .any(|prop| prop.has_tag_name("property") && prop.attribute("name") == Some("go.version"))
+}
+
+fn merge_reruns(cases: Vec<TestCase>, reruns: Reruns) -> Vec<TestCase> {
+    if reruns == Reruns::None {
+        return cases;
+    }
+    let mut groups: Vec<Vec<TestCase>> = Vec::new();
+    let mut index: HashMap<(String, String), usize> = HashMap::new();
+    for case in cases {
+        let key = (case.suite.clone(), case.name.clone());
+        let group = *index.entry(key).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[group].push(case);
+    }
+    let mut out = Vec::new();
+    for mut attempts in groups {
+        let failed = attempts.iter().any(|c| c.status == TestStatus::Failed);
+        if attempts.len() == 1 || (reruns == Reruns::Gotestsum && !failed) {
+            out.append(&mut attempts);
+            continue;
+        }
+        let last = match reruns {
+            Reruns::Gotestsum => attempts
+                .iter()
+                .rposition(|c| c.status == TestStatus::Passed)
+                .unwrap_or(attempts.len() - 1),
+            _ => attempts.len() - 1,
+        };
+        let retries: u32 = attempts.iter().map(|c| c.retries).sum();
+        let mut case = attempts.swap_remove(last);
+        case.retries = retries + attempts.len() as u32;
+        out.push(case);
+    }
+    out
 }
 
 fn parse_case(node: Node, suite: &str) -> TestCase {
@@ -55,7 +128,8 @@ fn parse_case(node: Node, suite: &str) -> TestCase {
                 case.message = case.message.or_else(|| failure_message(child));
             }
             "skipped" if case.status != TestStatus::Failed => case.status = TestStatus::Skipped,
-            // Surefire and nextest record each earlier failed attempt: as
+            // Surefire, nextest and Gradle with `mergeReruns` record each
+            // earlier failed attempt: as
             // flaky* when the test eventually passed, rerun* when it did not.
             "flakyFailure" | "flakyError" | "rerunFailure" | "rerunError" => case.retries += 1,
             _ => {}
@@ -175,6 +249,91 @@ download failed: 404</failure>
         assert!(!cases[0].is_flaky());
         assert_eq!(cases[1].retries, 2);
         assert!(cases[1].is_flaky());
+    }
+
+    #[test]
+    fn counts_pytest_reruns_written_as_repeated_cases() {
+        // pytest-rerunfailures 16.7 with `--reruns 1`.
+        let xml = r#"<testsuites name="pytest tests"><testsuite name="pytest" tests="3">
+  <testcase classname="t.test_retry" name="test_passes" time="0.001"/>
+  <testcase classname="t.test_retry" name="test_fails_once_then_passes" time="0.002"/>
+  <testcase classname="t.test_retry" name="test_always_fails" time="0.003"/>
+  <testcase classname="t.test_retry" name="test_fails_once_then_passes" time="0.004"/>
+  <testcase classname="t.test_retry" name="test_always_fails" time="0.005">
+    <failure message="assert 1 == 2">t/test_retry.py:8: AssertionError</failure>
+  </testcase>
+</testsuite></testsuites>"#;
+        let cases = parse(xml).unwrap();
+        let names: Vec<(&str, TestStatus, u32, u64)> = cases
+            .iter()
+            .map(|c| (c.name.as_str(), c.status, c.retries, c.duration_ms))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("test_passes", TestStatus::Passed, 0, 1),
+                ("test_fails_once_then_passes", TestStatus::Passed, 1, 4),
+                ("test_always_fails", TestStatus::Failed, 1, 5),
+            ]
+        );
+        assert_eq!(cases[2].message.as_deref(), Some("assert 1 == 2"));
+    }
+
+    #[test]
+    fn counts_gotestsum_reruns_that_follow_a_failure() {
+        // gotestsum 1.13 with `--rerun-fails=1`, and a test run twice by
+        // `go test -count=2`.
+        let xml = r#"<testsuites><testsuite name="retrycheck" tests="7">
+  <properties><property name="go.version" value="go1.27.4 darwin/arm64"/></properties>
+  <testcase classname="retrycheck" name="TestFlaky" time="0.1"><failure message="Failed">first attempt fails</failure></testcase>
+  <testcase classname="retrycheck" name="TestAlwaysFails" time="0.2"><failure message="Failed">always fails</failure></testcase>
+  <testcase classname="retrycheck" name="TestAlwaysFails" time="0.3"><failure message="Failed">always fails</failure></testcase>
+  <testcase classname="retrycheck" name="TestPasses" time="0"/>
+  <testcase classname="retrycheck" name="TestCounted" time="0"/>
+  <testcase classname="retrycheck" name="TestCounted" time="0"/>
+  <testcase classname="retrycheck" name="TestFlaky" time="0.4"/>
+</testsuite></testsuites>"#;
+        let cases = parse(xml).unwrap();
+        let names: Vec<(&str, TestStatus, u32)> = cases
+            .iter()
+            .map(|c| (c.name.as_str(), c.status, c.retries))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("TestFlaky", TestStatus::Passed, 1),
+                ("TestAlwaysFails", TestStatus::Failed, 1),
+                ("TestPasses", TestStatus::Passed, 0),
+                ("TestCounted", TestStatus::Passed, 0),
+                ("TestCounted", TestStatus::Passed, 0),
+            ]
+        );
+        assert_eq!(cases[0].duration_ms, 400);
+    }
+
+    #[test]
+    fn keeps_repeated_cases_of_other_writers() {
+        // jest-junit names equal titles in one file alike; Gradle repeats a
+        // rerun without a marker, so it needs `mergeReruns`.
+        let xml = r#"<testsuites name="jest tests"><testsuite name="a.test.js">
+  <testcase classname=" works" name=" works"><failure>Error: no</failure></testcase>
+  <testcase classname=" works" name=" works"/>
+</testsuite></testsuites>"#;
+        let cases = parse(xml).unwrap();
+        assert_eq!(cases.len(), 2);
+        assert!(cases.iter().all(|c| c.retries == 0));
+    }
+
+    #[test]
+    fn counts_reruns_within_one_suite() {
+        let xml = r#"<testsuites name="pytest tests">
+  <testsuite name="unit"><testcase classname="" name="t"/></testsuite>
+  <testsuite name="unit"><testcase classname="" name="t"><failure/></testcase></testsuite>
+</testsuites>"#;
+        let cases = parse(xml).unwrap();
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[1].status, TestStatus::Failed);
+        assert_eq!(cases[1].retries, 0);
     }
 
     #[test]
