@@ -10,9 +10,9 @@ pub struct SummaryView {
     pub totals: Option<TotalsRow>,
     /// `None` when no job reported tests.
     pub total_passed: Option<u64>,
-    /// What the changes in the cells compare with; set when any cell shows
-    /// one.
-    pub baseline_note: Option<String>,
+    /// What the cells compare with, one paragraph per branch; set when any
+    /// cell shows a change or a duration lacks the runs for one.
+    pub baseline_notes: Vec<String>,
     /// Blocks a caller adds under the table, such as an alert about some of
     /// its rows; none by default.
     pub notes: Vec<Block>,
@@ -145,7 +145,7 @@ impl SummaryView {
             headers: vec!["Job", "Flag", "Tests", "Coverage", "Duration", "Cache"],
             rows: table_rows,
         });
-        if let Some(note) = &self.baseline_note {
+        for note in &self.baseline_notes {
             doc.push(Block::Paragraph(note.clone()));
         }
         for note in &self.notes {
@@ -363,7 +363,10 @@ mod tests {
                 wall: None,
             }),
             total_passed: Some(4),
-            baseline_note: Some("Changes compare with `main`.".into()),
+            baseline_notes: vec![
+                "Duration compares with `main`.".into(),
+                "`b` compares with `dev`.".into(),
+            ],
             notes: vec![Block::Alert {
                 kind: AlertKind::Warning,
                 text: "Check `a`.".into(),
@@ -391,7 +394,8 @@ mod tests {
         let md = view.to_document("m").render();
         for part in [
             "Commit: `abc1234`\n\n> [!CAUTION]\n> **3 tests failed** in 2 jobs\n\n| Job |",
-            "| **Total (2 jobs)** | - | - | - | - | - |\n\nChanges compare with `main`.\n\n\
+            "| **Total (2 jobs)** | - | - | - | - | - |\n\nDuration compares with `main`.\n\n\
+             `b` compares with `dev`.\n\n\
              > [!WARNING]\n> Check `a`.\n\n### Failed tests",
             "- `[rust]` `breaks` (450ms) in `a`, `b` - known flaky: last flaky on 2026-11-30 \
              - `boom`",
