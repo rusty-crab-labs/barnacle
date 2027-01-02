@@ -126,12 +126,13 @@ pub struct StepTiming {
 /// Comparisons for the stored job, rendered into the PR comment.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct IngestResponse {
-    /// Duration baseline on the default branch; unset when there are too few
-    /// runs to compare against.
+    /// Duration baseline on the branch the job compares with: a pull request's
+    /// base branch, or the default branch when the base has no runs of the job.
+    /// Unset when there are too few runs to compare against.
     #[prost(message, optional, tag="1")]
     pub duration: ::core::option::Option<DurationBaseline>,
-    /// Coverage baseline for the flag on the default branch; unset when there is
-    /// no coverage history.
+    /// Coverage baseline for the flag on the same branch as `duration`; unset
+    /// when there is no coverage history.
     #[prost(message, optional, tag="2")]
     pub coverage: ::core::option::Option<CoverageBaseline>,
     /// Tests from this job that are currently classified as flaky.
@@ -143,7 +144,7 @@ pub struct IngestResponse {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DurationBaseline {
-    /// Median duration of this job on the default branch over the window.
+    /// Median duration of this job on the compared branch over the window.
     #[prost(uint64, tag="1")]
     pub p50_ms: u64,
     #[prost(uint32, tag="2")]
@@ -158,7 +159,7 @@ pub struct CoverageBaseline {
     pub lines_covered: u64,
     #[prost(uint64, tag="2")]
     pub lines_total: u64,
-    /// Default-branch commit the baseline was measured on.
+    /// Commit on the compared branch the baseline was measured on.
     #[prost(string, tag="3")]
     pub head_sha: ::prost::alloc::string::String,
 }

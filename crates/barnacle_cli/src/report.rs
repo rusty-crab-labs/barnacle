@@ -74,7 +74,7 @@ fn job_result(job: &JobSummary) -> JobResult {
                 .collect(),
             url: j.url.clone(),
         }),
-        // Only the App comment compares with the default branch
+        // Only the App comment compares with a baseline branch
         // (barnacle-hq ADR-0012).
         baseline: None,
     }
