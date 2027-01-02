@@ -100,7 +100,7 @@ pub fn job_result(job: &JobSummary) -> JobResult {
         timing: job.job.as_ref().map(|j| Timing {
             duration_ms: j.duration_ms,
             started_at_ms: j.started_at_ms,
-            queue_ms: None,
+            queue_ms: Some(j.queue_ms),
             cache: cache_label(j.cache_status),
             cache_restore_ms: j.cache_restore_ms,
             cache_save_ms: j.cache_save_ms,
@@ -360,6 +360,7 @@ mod tests {
         let merged = merge_summaries(extracted, vec![ui_job]);
         let view = summary_view(&merged, None, Columns::default());
         assert_eq!(view.rows.len(), 2);
+        assert_eq!(view.rows[0].queue.as_deref(), Some("<sub>2.0s</sub>"));
         let totals = view.totals.as_ref().unwrap();
         assert_eq!(totals.job_count, 2);
         assert_eq!(totals.coverage.as_deref(), Some("90.0% (180/200)"));

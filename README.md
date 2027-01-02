@@ -93,12 +93,13 @@ path = "junit.xml"
 Barnacle finds the job's reports when you name none; see
 [Report paths](#report-paths).
 
-`actions: read` lets barnacle read its job from the Actions API: the job's
-duration so far, its step durations, and its cache steps, which fill the
-Duration and Cache columns. Without it the jobs API returns 403: Duration falls
-back to the total time of the job's tests, marked `(tests)`, or `-` without
-tests, and Cache shows `-`. The Barnacle App comment can later replace the
-test time with GitHub's duration; see
+`actions: read` lets barnacle read its job from the Actions API: the time it
+waited for a runner, its duration so far, its step durations, and its cache
+steps, which fill the Queue, Duration and Cache columns. A wait under 20s is
+displayed in small text. Without it the jobs API returns 403: the Queue column
+is left out, Duration falls back to the total time of the job's tests, marked
+`(tests)`, or `-` without tests, and Cache displays `-`. The Barnacle App
+comment can later replace the test time with GitHub's duration; see
 [Using the Barnacle App](#using-the-barnacle-app). Omit `actions: read` only if
 you set `job-timing: false`.
 
