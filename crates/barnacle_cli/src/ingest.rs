@@ -10,6 +10,7 @@ use barnacle_core::model::{
 };
 use barnacle_proto::ingest::v1 as proto;
 use barnacle_proto::prost_types;
+use barnacle_report::{Baseline, LineCoverage};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use prost::Message;
@@ -316,6 +317,26 @@ fn response_failure(response: &ureq::http::Response<ureq::Body>) -> Option<Failu
 
 /// Marks the summary's failed and retried tests that the API classifies as
 /// flaky.
+/// The baselines the API returned, for the comment's `when` to compare
+/// with. A job that did not succeed has no duration baseline: the median
+/// counts successful runs only, and a job that fails early reads as faster.
+pub fn baseline(job_status: Option<&str>, response: &proto::IngestResponse) -> Baseline {
+    let succeeded = !matches!(job_status, Some("failure" | "cancelled"));
+    Baseline {
+        window_days: response.duration.as_ref().map_or(0, |d| d.window_days),
+        duration_ms: response
+            .duration
+            .as_ref()
+            .map(|d| d.p50_ms)
+            .filter(|_| succeeded),
+        coverage: response.coverage.as_ref().map(|c| LineCoverage {
+            covered: c.lines_covered,
+            total: c.lines_total,
+        }),
+        ..Baseline::default()
+    }
+}
+
 pub fn mark_known_flaky(summary: &mut JobSummary, response: &proto::IngestResponse) {
     let Some(tests) = summary.tests.as_mut() else {
         return;
@@ -805,6 +826,38 @@ mod tests {
         let mut no_tests = JobSummary::new("lint", "rust");
         mark_known_flaky(&mut no_tests, &response);
         assert_eq!(no_tests.tests, None);
+    }
+
+    #[test]
+    fn keeps_no_duration_baseline_for_a_job_that_failed() {
+        let response = proto::IngestResponse {
+            duration: Some(proto::DurationBaseline {
+                p50_ms: 60_000,
+                window_days: 14,
+                samples: 9,
+            }),
+            coverage: Some(proto::CoverageBaseline {
+                lines_covered: 80,
+                lines_total: 100,
+                head_sha: "0123456".into(),
+            }),
+            ..proto::IngestResponse::default()
+        };
+        let coverage = Some(LineCoverage {
+            covered: 80,
+            total: 100,
+        });
+        let passed = baseline(Some("success"), &response);
+        assert_eq!(passed.duration_ms, Some(60_000));
+        assert_eq!(passed.window_days, 14);
+        assert_eq!(passed.coverage, coverage);
+        let failed = baseline(Some("failure"), &response);
+        assert_eq!(failed.duration_ms, None);
+        assert_eq!(failed.coverage, coverage);
+        assert_eq!(
+            baseline(None, &proto::IngestResponse::default()),
+            Baseline::default()
+        );
     }
 
     #[test]

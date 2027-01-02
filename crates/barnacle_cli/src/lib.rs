@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use barnacle_core::config::{self, Problem};
+use barnacle_core::config::{self, Config, Problem, When};
 use barnacle_core::coverage;
 use barnacle_core::detect::{parse_coverage, parse_tests};
 use barnacle_core::github_jobs::{JobLookup, analyze_jobs_json, cache_status_from_inputs};
@@ -20,10 +20,14 @@ use barnacle_core::junit;
 use barnacle_core::model::CacheStatus;
 use barnacle_core::model::{JobSummary, TestCase, TestSummary};
 use barnacle_proto::ingest::v1::CommentWriter;
+use barnacle_report::{JobResult, rules};
 use clap::{Args, Parser, Subcommand};
 
 use crate::github::{GitHubClient, UpsertOutcome, detect_pr_number};
-use crate::report::{extract_summaries, merge_summaries, render_config_problems, render_markdown};
+use crate::report::{
+    Layout, config_note, extract_summaries, job_result, merge_summaries, render_config_problems,
+    render_markdown,
+};
 
 /// Longer than a concurrent job's read-then-write of the comment (about a
 /// second), so an overwrite has happened by the time this job checks.
@@ -224,6 +228,11 @@ struct CommentArgs {
     /// Fail instead of warning when `GITHUB_TOKEN` lacks `pull-requests: write` (e.g. fork PRs).
     #[arg(long, default_value_t = false)]
     strict_permissions: bool,
+
+    /// The repository's Barnacle config, whose `comment` section sets when
+    /// the comment is created and its columns.
+    #[arg(long, default_value = config::PATH)]
+    config: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -695,9 +704,13 @@ fn cmd_comment(args: &CommentArgs) -> Result<()> {
         return Ok(());
     };
 
+    // The summaries carry no baselines, so only `tests` and `flaky` can
+    // create the comment here.
+    let (config, problems) = read_config(&args.config);
+    let latest: Vec<_> = incoming.iter().map(job_result).collect();
+    let (layout, create) = comment_layout(&config, &problems, &args.config, &latest);
     post_sticky(
-        &args.api_url,
-        &args.github_token,
+        GitHubClient::new(&args.api_url, &args.github_token).with_comment_layout(layout, create),
         &args.repo,
         pr_number,
         incoming,
@@ -715,11 +728,16 @@ fn cmd_run(args: &RunArgs) -> Result<()> {
     let comment_pr = detect_pr_number(args.pr, event_path.as_deref(), github_ref.as_deref())
         .filter(|_| args.comment);
     let mut writer = CommentWriter::Unspecified;
+    let mut baseline = None;
     if args.ingest
         && let Some(response) = upload(&analysis, args.pr, &args.ingest_args, comment_pr.is_some())
     {
         ingest::mark_known_flaky(&mut analysis.summary, &response);
         writer = response.comment_writer();
+        baseline = Some(ingest::baseline(
+            args.ingest_args.job_status.as_deref(),
+            &response,
+        ));
     }
     let summary = analysis.summary;
     // Written after ingest, so the downstream comment job keeps the marks.
@@ -731,7 +749,7 @@ fn cmd_run(args: &RunArgs) -> Result<()> {
         .as_deref()
         .map(|repo| format!("{}/{repo}", args.server_url.trim_end_matches('/')));
 
-    let problems = check_config(&args.config);
+    let (config, problems) = read_config(&args.config);
     if args.step_summary {
         let mut md = render_markdown(std::slice::from_ref(&summary), repo_url.as_deref());
         if !problems.is_empty() {
@@ -762,9 +780,15 @@ fn cmd_run(args: &RunArgs) -> Result<()> {
                     .filter(|s| !s.is_empty()),
             ) {
                 (Some(repo), Some(token)) => {
+                    let latest = JobResult {
+                        baseline,
+                        ..job_result(&summary)
+                    };
+                    let (layout, create) =
+                        comment_layout(&config, &problems, &args.config, &[latest]);
                     post_sticky(
-                        &args.analyze.api_url,
-                        token,
+                        GitHubClient::new(&args.analyze.api_url, token)
+                            .with_comment_layout(layout, create),
                         repo,
                         pr_number,
                         vec![summary.clone()],
@@ -792,16 +816,41 @@ fn comment_verify_delay(github_actions: Option<&str>) -> Option<Duration> {
     (github_actions == Some("true")).then_some(COMMENT_VERIFY_DELAY)
 }
 
+/// The comment's layout, and whether the push creates the comment: with a
+/// list of triggers, once one fires for `latest`, the push's jobs.
+fn comment_layout(
+    config: &Config,
+    problems: &[Problem],
+    path: &Path,
+    latest: &[JobResult],
+) -> (Layout, bool) {
+    let create = match &config.comment.when {
+        When::Always => true,
+        When::Off => false,
+        When::Fires(triggers) => rules::findings(&config.rules(), latest)
+            .iter()
+            .any(|f| triggers.contains(&f.rule)),
+    };
+    let notes = if problems.is_empty() {
+        Vec::new()
+    } else {
+        vec![config_note(&path.display().to_string(), problems)]
+    };
+    let layout = Layout {
+        columns: config.comment.columns,
+        notes,
+    };
+    (layout, create)
+}
+
 fn post_sticky(
-    api_url: &str,
-    token: &str,
+    mut client: GitHubClient,
     repo: &str,
     pr_number: u64,
     incoming: Vec<JobSummary>,
     repo_url: Option<&str>,
     strict_permissions: bool,
 ) -> Result<()> {
-    let mut client = GitHubClient::new(api_url, token);
     if let Some(delay) = comment_verify_delay(std::env::var("GITHUB_ACTIONS").ok().as_deref()) {
         client = client.with_comment_verify(delay);
     }
@@ -823,6 +872,10 @@ fn post_sticky(
                 "skipping PR #{pr_number} comment (too many comments to find an existing barnacle comment)"
             ));
         }
+        UpsertOutcome::NotCreated => eprintln!(
+            "barnacle: no PR #{pr_number} comment created: the config's `comment.when` does not \
+             create one for this push"
+        ),
     }
     Ok(())
 }
@@ -918,15 +971,17 @@ fn env_repo_url() -> Option<String> {
     Some(format!("{}/{repo}", server.trim_end_matches('/')))
 }
 
-/// The config's problems, warned about; none when the file is missing or
-/// valid. A read error only warns: the file does not affect this run.
-fn check_config(path: &Path) -> Vec<Problem> {
+/// The config and its problems, warned about. Without the file, or with
+/// problems, the defaults apply: the file never fails the run.
+fn read_config(path: &Path) -> (Config, Vec<Problem>) {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return (Config::default(), Vec::new());
+        }
         Err(err) => {
             warn(&format!("failed to read {}: {err}", path.display()));
-            return Vec::new();
+            return (Config::default(), Vec::new());
         }
     };
     match config::parse(&text) {
@@ -938,13 +993,13 @@ fn check_config(path: &Path) -> Vec<Problem> {
                     config.ignored.join(", ")
                 );
             }
-            Vec::new()
+            (config, Vec::new())
         }
         Err(problems) => {
             for problem in &problems {
                 warn(&format!("{}: {problem}", path.display()));
             }
-            problems
+            (Config::default(), problems)
         }
     }
 }
@@ -1019,10 +1074,100 @@ fn job_timing_warning(err: &anyhow::Error) -> String {
 mod tests {
     use barnacle_core::model::{CacheStatus, JobSummary, JobTiming};
 
+    use std::path::Path;
+
+    use barnacle_core::config;
+    use barnacle_report::markdown::{AlertKind, Block};
+    use barnacle_report::{Baseline, JobResult, TestResults};
+
     use crate::{
-        COMMENT_VERIFY_DELAY, comment_verify_delay, job_timing_warning, matrix_job_name,
-        refresh_files, refresh_timings,
+        COMMENT_VERIFY_DELAY, comment_layout, comment_verify_delay, job_timing_warning,
+        matrix_job_name, refresh_files, refresh_timings,
     };
+
+    #[test]
+    fn creates_the_comment_as_its_when_says() {
+        let path = Path::new(".github/barnacle.yml");
+        let creates = |yaml: &str, latest: &[JobResult]| {
+            let config = config::parse(yaml).unwrap();
+            comment_layout(&config, &[], path, latest).1
+        };
+        let failed = JobResult {
+            job_name: "test".into(),
+            tests: Some(TestResults {
+                failed: 1,
+                ..TestResults::default()
+            }),
+            ..JobResult::default()
+        };
+        let slower = JobResult {
+            job_name: "build".into(),
+            timing: Some(barnacle_report::Timing {
+                duration_ms: 200_000,
+                started_at_ms: None,
+                cache: barnacle_report::format::Cache::Hit,
+                cache_restore_ms: 0,
+                cache_save_ms: 0,
+                slowest_steps: Vec::new(),
+                url: None,
+            }),
+            baseline: Some(Baseline {
+                duration_ms: Some(100_000),
+                ..Baseline::default()
+            }),
+            ..JobResult::default()
+        };
+        assert!(creates("", &[]));
+        assert!(!creates(
+            "comment:\n  when: off\n",
+            std::slice::from_ref(&failed)
+        ));
+        assert!(creates(
+            "comment:\n  when: [tests]\n",
+            std::slice::from_ref(&failed)
+        ));
+        assert!(!creates(
+            "comment:\n  when: [flaky]\n",
+            std::slice::from_ref(&failed)
+        ));
+        assert!(!creates(
+            "comment:\n  when: [tests]\n",
+            std::slice::from_ref(&slower)
+        ));
+        assert!(creates(
+            "comment:\n  when: [duration]\n",
+            std::slice::from_ref(&slower)
+        ));
+        // The check's limits apply: a 100% increase is within 150%.
+        assert!(!creates(
+            "check:\n  duration:\n    increase: 150%\ncomment:\n  when: [duration]\n",
+            &[slower]
+        ));
+    }
+
+    #[test]
+    fn notes_the_config_problems_under_the_table() {
+        let path = Path::new(".github/barnacle.yml");
+        let problems = config::parse("comment:\n  when: sometimes\n").unwrap_err();
+        let (layout, create) = comment_layout(&config::Config::default(), &problems, path, &[]);
+        assert!(create);
+        assert_eq!(
+            layout.notes,
+            [Block::Alert {
+                kind: AlertKind::Warning,
+                text: "`.github/barnacle.yml` has problems, so this comment uses its defaults \
+                       until they are fixed: `comment.when`: expected always, off, or a list of \
+                       tests, flaky, duration and coverage"
+                    .into(),
+            }]
+        );
+        assert!(
+            comment_layout(&config::Config::default(), &[], path, &[])
+                .0
+                .notes
+                .is_empty()
+        );
+    }
 
     #[test]
     fn comment_verify_runs_inside_github_actions_only() {
