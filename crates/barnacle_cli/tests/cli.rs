@@ -968,6 +968,35 @@ fn analyze_falls_back_to_default_flag_and_github_sha() {
 }
 
 #[test]
+fn analyze_reads_retries_from_a_vitest_json_report() {
+    let dir = fs::canonicalize(temp_dir("vitest-json")).unwrap();
+    let out = dir.join("out.json");
+    let report = dir.join("vitest.json");
+    let file = dir.join("src/retry.test.js");
+    fs::write(
+        &report,
+        format!(
+            r#"{{"testResults":[{{"name":{file:?},"status":"passed","message":"","assertionResults":[
+  {{"ancestorTitles":[],"title":"fails once, then passes","status":"passed","duration":2.5,"failureMessages":["AssertionError: expected 1 to be 2"]}}
+]}}]}}"#
+        ),
+    )
+    .unwrap();
+
+    let status = analyze_cmd(&out)
+        .current_dir(&dir)
+        .args(["--job-timing", "false", "--tests", "vitest.json"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let tests = read_summary(&out).tests.unwrap();
+    assert_eq!((tests.total, tests.passed, tests.flaky), (1, 1, 1));
+    assert_eq!(tests.flaky_tests[0].suite, "src/retry.test.js");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn analyze_names_the_file_that_failed_to_read_or_parse() {
     let dir = temp_dir("bad-inputs");
     let garbage = dir.join("garbage.txt");

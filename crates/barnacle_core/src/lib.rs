@@ -9,6 +9,7 @@ pub mod coverage;
 pub mod detect;
 mod error;
 pub mod github_jobs;
+pub mod jest_json;
 pub mod junit;
 pub mod model;
 
